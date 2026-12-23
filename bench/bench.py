@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """Times bsort against GNU sort.
 
-usage: bench/bench.py BSORT [--gnu SORT] [--rivals DIR] [--runs N] [--scale X] [--only TEXT]... [--json FILE]
+usage: bench/bench.py BSORT [--gnu SORT] [--rivals DIR] [--runs N] [--scale X] [--only TEXT]... [--part I/N] [--json FILE]
 
 Runs alternate between the two programs, output goes to /dev/null, and inputs are in the page
 cache. Each case first checks that both print the same bytes. The figures are medians.
 
 --rivals adds the programs in a folder, such as rivals.sh makes. Only those that print the same as
-GNU sort are timed.
+GNU sort are timed. --part does every Nth case, to spread them over machines.
 """
-import argparse, hashlib, json, os, platform, random, re, statistics, subprocess, sys, threading, time
+import argparse, hashlib, itertools, json, os, platform, random, re, statistics, subprocess, sys, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LETTERS = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"
@@ -156,6 +156,7 @@ def main():
     a.add_argument("--runs", type=int, default=5)
     a.add_argument("--scale", type=float, default=1.0)
     a.add_argument("--only", action="append", default=[])
+    a.add_argument("--part", default="1/1")
     a.add_argument("--json")
     o = a.parse_args()
     exe = os.path.abspath(o.bsort)
@@ -175,7 +176,9 @@ def main():
 
     others = {n: os.path.join(os.path.abspath(o.rivals), n) for n in sorted(os.listdir(o.rivals)) if n[0] != "."} if o.rivals else {}
     names, programs = ["gnu", "bsort", *others], [o.gnu, exe, *others.values()]
-    wanted = lambda text: not o.only or any(x in text for x in o.only)
+    part, parts = map(int, o.part.split("/"))
+    turn = itertools.count(1)
+    wanted = lambda text: (not o.only or any(x in text for x in o.only)) and (next(turn) - part) % parts == 0
     for name, data, options, locale in CASES:
         shown = " ".join(["sort"] + ["$'\\t'" if x == TAB else x for x in options] + [data])
         if not wanted(f"{name} {shown} {locale}"): continue

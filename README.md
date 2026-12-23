@@ -83,7 +83,7 @@ Every push is tested on Linux x64, Linux arm64 and macOS:
 
 - the sort tests of GNU coreutils 9.4, on Linux: 23 pass. The other one needs a locale that Ubuntu doesn't have, and GNU sort skips it as well
 - tens of thousands of random command lines and inputs, whose output has to equal GNU sort's, in 20 locales on Linux and 3 on macOS
-- 492 command lines that go wrong or look odd, on Linux, where messages have to be equal too
+- 494 command lines that go wrong or look odd, on Linux, where messages have to be equal too
 
 What differs:
 

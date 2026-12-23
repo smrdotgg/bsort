@@ -21,6 +21,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 5
     steps:
+      # GitHub can give the previous release for a while.
+      - if: github.event_name == 'workflow_run'
+        run: sleep 60
       - run: |
           curl -fsSL https://raw.githubusercontent.com/${{ github.repository }}/main/install.sh | sh
           ln -s bsort ~/.local/bin/sort
@@ -36,6 +39,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
+      # GitHub can give the previous release for a while.
+      - if: github.event_name == 'workflow_run'
+        run: sleep 60
       - run: |
           cat > try.sh <<'EOF'
           command -v curl >/dev/null || { apt-get update -q && apt-get install -yq curl ca-certificates; } >/dev/null 2>&1

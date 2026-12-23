@@ -3,9 +3,12 @@
 #
 # usage: bench/rivals.sh DIR
 #
-# Leaves one executable per program in DIR. Needs a C compiler, Rust, Blood and git.
+# Leaves one executable per program in DIR, and builds only those that aren't there yet. Needs a C
+# compiler, Rust, Blood and git.
 set -u
-mkdir -p "$1"; dir=$(cd "$1" && pwd); work=$dir/.work; mkdir -p "$work"
+mkdir -p "$1"; dir=$(cd "$1" && pwd); work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+# This one is built for the very processor it is built on.
+rm -f "$dir/zsort"
 
 fetch() { # REPO COMMIT
     git init -q "$work/${1##*/}" && cd "$work/${1##*/}" && git fetch -q --depth 1 "https://github.com/$1" "$2" && git checkout -q FETCH_HEAD
@@ -29,6 +32,7 @@ zsort() { fetch andrezaiats/zsort 951f468d02c8cf26726ffa8ea796e35ca1006360 && ma
 blood-example() { git clone -q --depth 1 -b v0.0.19 https://github.com/anomalyco/blood "$work/blood" && cd "$work/blood/apps/bsort" && blood build --release -o "$dir/blood-example"; }
 
 for one in gnu-9.12 uutils-0.13 rust_sort-1.0.5 fcoreutils-0.22 gsort-0.6.1 claude-rewrite dogfish-0.1 rank-0.1 zsort blood-example; do
+    [ -f "$dir/$one" ] && continue
     (set -e; "$one") >"$work/$one.log" 2>&1
     if [ -f "$dir/$one" ]; then chmod +x "$dir/$one"; echo "built $one"; else echo "can't build $one:"; tail -5 "$work/$one.log"; fi
 done
