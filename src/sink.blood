@@ -7,50 +7,30 @@ priv enum To { File, Memory, Store }
 pub struct Sink {
     to: To
     raw: i32
-    pub memory: Lines
+    pub memory: std.bytes.Bytes
     pub store: bsort.store.Store
 }
 
 /// A file that is open for writing.
 pub fn Sink.file(raw: i32) -> Sink {
-    Sink { to: .File, raw, memory: Lines.new(), store: bsort.store.Store.new([], .None, 0, 0, false) }
+    Sink { to: .File, raw, memory: std.bytes.Bytes.new(), store: bsort.store.Store.new([], .None, 0, 0, false) }
 }
 
 /// The end of `memory`.
-pub fn Sink.memory(move memory: Lines) -> Sink {
+pub fn Sink.memory(move memory: std.bytes.Bytes) -> Sink {
     Sink { to: .Memory, raw: -1, memory, store: bsort.store.Store.new([], .None, 0, 0, false) }
 }
 
 /// The run that `store` has begun.
 pub fn Sink.run(move store: bsort.store.Store) -> Sink {
-    Sink { to: .Store, raw: -1, memory: Lines.new(), store }
+    Sink { to: .Store, raw: -1, memory: std.bytes.Bytes.new(), store }
 }
-
-/// Lines on their way out: the first `used` bytes. Whatever else the buffer holds saves clearing it.
-pub struct Lines { pub bytes: std.bytes.Bytes, pub used: u64 }
-
-pub fn Lines.new() -> Lines { Lines { bytes: std.bytes.Bytes.new(), used: 0 } }
-
-/// Makes room for `n` more bytes, and [[bsort.record.PAD]] past them.
-@inline
-pub fn Lines.reserve(mut l: Lines, n: u64) {
-    let need = l.used + n + bsort.record.PAD
-    if l.bytes.len() < need { l.bytes.resize(std.num.max(need, l.bytes.len() * 2), 0) }
-}
-
-pub fn Lines.push(mut l: Lines, d: [u8]) {
-    l.reserve(d.len())
-    l.bytes.copy_from_slice(l.used, d, 0, d.len())
-    l.used += d.len()
-}
-
-pub fn Lines.view(l: Lines) -> [u8] { l.bytes.view_range(0, l.used) }
 
 /// Takes whole lines that belong after everything taken before.
 pub fn Sink.take(mut s: Sink, lines: [u8]) needs { std.os.Libc } fails { std.os.Errno } {
     match s.to {
         .File => std.os.write_raw_all(s.raw, lines)?
-        .Memory => s.memory.push(lines)
+        .Memory => s.memory.push_bytes(lines)
         .Store => s.store.take(lines)?
     }
 }

@@ -7,7 +7,7 @@ Package {
     ffi: Ffi {
         symbols: [
             "strxfrm", "setlocale", "nl_langinfo", "strerror", "access",
-            "isblank", "isspace", "isprint", "isalnum", "toupper", "sysconf", "memcpy", "mmap", "madvise", "strcoll", "wcwidth", "iswcntrl", "mbrtowc",
+            "isblank", "isspace", "isprint", "isalnum", "toupper", "sysconf", "memcpy", "strcoll", "wcwidth", "iswcntrl", "mbrtowc",
         ]
     }
 }
