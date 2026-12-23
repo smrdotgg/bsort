@@ -108,6 +108,6 @@ jobs:
           curl -fsSL https://raw.githubusercontent.com/$GH_REPO/main/install.sh | sh
           \`\`\`
 
-          Or unpack one of the archives below. The Linux ones need glibc 2.34 or later: Ubuntu 22.04, Debian 12, Fedora 35, RHEL 9. The macOS one is for Apple silicon.
+          Or unpack one of the archives below. The Linux ones need glibc 2.34 or later: Ubuntu 22.04, Debian 12, Fedora 35, RHEL 9. The macOS one is for Apple silicon and macOS 15 or later.
           EOF
           gh release create "$GITHUB_REF_NAME" --verify-tag --title "bsort ${GITHUB_REF_NAME#v}" --notes-file notes.md --generate-notes bsort-*.tar.gz SHA256SUMS

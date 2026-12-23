@@ -4,7 +4,7 @@ GNU `sort`, rewritten from scratch in [Blood](https://blood-lang.org). Same opti
 
 ## Install
 
-On Linux (x64, arm64) and macOS (Apple silicon):
+On Linux (x64, arm64) and macOS 15 or later (Apple silicon):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/smrdotgg/bsort/main/install.sh | sh
@@ -13,7 +13,7 @@ curl -fsSL https://raw.githubusercontent.com/smrdotgg/bsort/main/install.sh | sh
 This puts one file, `bsort`, in `~/.local/bin`. Run it again to update. Set `BSORT_DIR` to put it elsewhere, or `BSORT_VERSION` to get a certain version:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/smrdotgg/bsort/main/install.sh | BSORT_DIR=/usr/local/bin sudo -E sh
+curl -fsSL https://raw.githubusercontent.com/smrdotgg/bsort/main/install.sh | sudo BSORT_DIR=/usr/local/bin sh
 ```
 
 The archives and their checksums are on the [releases page](https://github.com/smrdotgg/bsort/releases). Linux needs glibc 2.34 or later: Ubuntu 22.04, Debian 12, Fedora 35, RHEL 9, Amazon Linux 2023. There is no build for Intel Macs, Alpine or Windows.
