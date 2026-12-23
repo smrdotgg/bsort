@@ -54,8 +54,67 @@ pub fn Alphabet.of_macos(l: bsort.locale.Locale, d: [u8], delim: u8, sample: Vec
     known.sort_u64()
     a.known = known
     for c in 1..128u64 { a.bytes[c] = if first[c] == 0 { 0 } else if first[c] == least(a.width) { CLOSER } else { code_in(a.known, first[c]) } }
+    a.cases = cases_of(l)
     a.on = true
     a
+}
+
+/// How case orders text. Two letters that differ in it have to have the same weights up to a level
+/// that is the same for all of them, and a text's key has to be its letters' weights, level by level.
+priv fn cases_of(l: bsort.locale.Locale) -> Cases needs { bsort.locale.C } {
+    let letters: Vec<u8> = []
+    for i in 0..26u8 {
+        letters.push('a' + i)
+        letters.push('A' + i)
+    }
+    let copy = std.bytes.Bytes.new()
+    let keys = Vec.from_fn(letters.len()) { i =>
+        let key = std.bytes.Bytes.new()
+        let one: [u8; 1] = [letters[i]]
+        let _ = level_one(one, mut copy, mut key)
+        key
+    }
+    // Every two letters come one after the other.
+    let text: Vec<u8> = []
+    for i in 0..letters.len() {
+        text.push(letters[i])
+        for j in i + 1..letters.len() {
+            text.push(letters[i])
+            text.push(letters[j])
+        }
+    }
+    let key = std.bytes.Bytes.new()
+    let _ = level_one(text, mut copy, mut key)
+    let at: u64 = 0
+    let from: u64 = 0
+    let found = Cases.Unknown
+    for level in 0..l.widths.len() {
+        let w = l.widths[level]
+        if level > 0 {
+            if at >= key.len() || key.byte(at) != DOT { return .Unknown }
+            at += 1
+        }
+        for k in keys { if k.len() < from + w || (k.len() > from + w && k.byte(from + w) != DOT) { return .Unknown } }
+        for c in text {
+            let i = ((c | 32) - 'a').to_u64() * 2 + (if c < 'a' { 1 } else { 0 })
+            if at + w > key.len() || !std.bytes.eq(key.view_range(at, at + w), keys[i].view_range(from, from + w)) { return .Unknown }
+            at += w
+        }
+        if found == .Unknown {
+            let lower: u64 = 0
+            let upper: u64 = 0
+            for i in 0..26 {
+                match std.bytes.cmp(keys[2 * i].view_range(from, from + w), keys[2 * i + 1].view_range(from, from + w)) {
+                    .Less => lower += 1
+                    .Greater => upper += 1
+                    .Equal => {}
+                }
+            }
+            if lower == 26 { found = .LowerFirst } else if upper == 26 { found = .UpperFirst } else if lower + upper > 0 { return .Unknown }
+        }
+        from += w + 1
+    }
+    if at == key.len() { found } else { .Unknown }
 }
 
 /// Puts the key of `text` up to its first NUL in `key`, and returns how long the first level is.

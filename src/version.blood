@@ -29,6 +29,23 @@ priv fn code(c: u8) -> u8 {
     55 + (c - below)
 }
 
+/// The code of the last letter. Only a tilde is below that of the first.
+const LETTERS: u8 = 54
+
+/// [[code]] of 16 bytes at once.
+@inline(always)
+priv fn few_codes(v: simd<u8, 16>) -> simd<u8, 16> {
+    let add = v.wrapping_add(std.simd.u8x16.splat(55))
+    let take = std.simd.u8x16.select(v.in_range(58, 255), std.simd.u8x16.splat(10), std.simd.u8x16.splat(0))
+    take = std.simd.u8x16.select(v.in_range('A', 'Z'), std.simd.u8x16.splat(117), take)
+    take = std.simd.u8x16.select(v.in_range(91, 255), std.simd.u8x16.splat(36), take)
+    take = std.simd.u8x16.select(v.in_range('a', 'z'), std.simd.u8x16.splat(123), take)
+    take = std.simd.u8x16.select(v.in_range(123, 255), std.simd.u8x16.splat(62), take)
+    take = std.simd.u8x16.select(v.in_range('~', '~'), std.simd.u8x16.splat(180), take)
+    take = std.simd.u8x16.select(v.in_range(127, 255), std.simd.u8x16.splat(63), take)
+    add.wrapping_sub(take)
+}
+
 /// [[code]] of 32 bytes at once.
 @inline(always)
 priv fn codes(v: simd<u8, 32>) -> simd<u8, 32> {
@@ -124,30 +141,35 @@ pub fn start(d: [u8], from: u64, to: u64, most: u64, mut out: [u8]) -> u64 {
 @inline(always) @overflow(wrap)
 pub fn quick(d: [u8], a: u64, b: u64) -> Option<u64> {
     if a + 64 > d.len() || a >= b { return .None }
-    let text = std.simd.u8x32.load(d, a)
-    let coded: [u8; 32] = [0; 32]
-    codes(text).store(mut coded, 0)
-    let len = std.num.min(b - a, 32)
+    // Eight bytes of the name and what follows eight at most of a number are all that can matter.
+    let text = std.simd.u8x16.load(d, a)
+    let coded = few_codes(text)
+    let bytes: [u8; 16] = [0; 16]
+    coded.store(mut bytes, 0)
+    let len = std.num.min(b - a, 16)
     let numeric = text.in_range('0', '9').bitmask().to_u64() & ((1 << len) - 1)
-    let words = text.in_range('A', 'Z').bitmask().to_u64() | text.in_range('a', 'z').bitmask().to_u64() | text.in_range('~', '~').bitmask().to_u64()
-    let dots = text.in_range('.', '.').bitmask().to_u64()
+    // Dots with a letter or a tilde after them.
+    let none = std.simd.u8x16.splat(0)
+    let words = std.simd.u8x16.select(coded.in_range(0, LETTERS), std.simd.u8x16.splat(255), none)
+    let dots = std.simd.u8x16.select(text.in_range('.', '.'), words.alignr(none, 1), none)
+    let suffix = (dots.in_range(255, 255).bitmask().to_u64() & 0x3FF) | (if d[a] == '.' { 1 } else { 0 })
     // The name, up to where the first number starts.
     let n = std.num.min(numeric.trailing_zeros(), len)
     let m = n & 7
     let number = std.bytes.load_u64_le(d, a + m)
     let size = (~(numeric >> m)).trailing_zeros()
     let digits = if size >= 8 { number } else { number & ((1 << (8 * size)) - 1) }
-    let name = std.bytes.load_u64_le(coded, 0)
+    let name = std.bytes.load_u64_le(bytes, 0)
     let used = m + 2 + size
     let next = m + size
     // More of the text, if there is room for it.
     let gap = if used < 8 { 8 - used } else { 0 }
-    let rest = if used < 8 { std.bytes.load_u64_le(coded, next & 15) << (8 * (used & 7)) } else { 0 }
+    let rest = if used < 8 { std.bytes.load_u64_le(bytes, next & 7) << (8 * (used & 7)) } else { 0 }
     let both = (name & ((1 << (8 * m)) - 1)) | (RUN_END.to_u64() << (8 * m)) | ((size << (8 * m)) << 8) | ((digits << (8 * m)) << 16) | rest
     // A number that fills all of what was loaded may go on.
-    let plain = n >= 8 || (n < len && next < 32 && number & 0xFF != '0' && next + gap <= len && (numeric >> next) & ((1 << gap) - 1) == 0)
+    let plain = n >= 8 || (n < len && next < 16 && number & 0xFF != '0' && next + gap <= len && (numeric >> next) & ((1 << gap) - 1) == 0)
     // A name can't start with a dot, and what might be a suffix has to come later.
-    if !plain || dots & ((words >> 1) | 1) & 0x3FF != 0 { return .None }
+    if !plain || suffix != 0 { return .None }
     .Some((if n >= 8 { name } else { both }).swap_bytes())
 }
 
@@ -173,28 +195,30 @@ pub fn part(d: [u8], a: u64, b: u64, from: u64, mut room: std.bytes.Bytes, mut s
 /// those numbers, whatever follows.
 @derive(Copy)
 pub struct Frame {
-    /// The first eight bytes before each number, or the last eight before the first, and how many
-    /// bytes there are.
+    /// The last eight bytes before each number, first one lowest, which of those there are, and how
+    /// many there really are.
     words: [u64; 4]
+    masks: [u64; 4]
     lens: [u64; 4]
     /// How many numbers that covers.
     pub count: u64
     /// The start of the text before the first number.
     head: u64
+    head_mask: u64
 }
 
-/// The bytes before a number, eight at most, if there are `n`.
+/// The first `n` bytes of eight, or all.
 @inline(always) @overflow(wrap)
-priv fn few(d: [u8], at: u64, n: u64) -> u64 {
-    let w = std.bytes.load_u64_le(d, at)
-    if n >= 8 { w } else { w & ((1 << (8 * n)) - 1) }
-}
+priv fn low_bytes(n: u64) -> u64 { if n >= 8 { std.u64.MAX } else { (1 << (8 * n)) - 1 } }
 
 /// Which of the 64 bytes from `at` on are digits, up to `end`.
 @inline(always) @overflow(wrap)
 priv fn find_digits(d: [u8], at: u64, end: u64) -> u64 {
-    let all = both(std.simd.u8x32.load(d, at).in_range('0', '9'), std.simd.u8x32.load(d, at + 32).in_range('0', '9'))
     let n = end - at
+    let low = std.simd.u8x32.load(d, at).in_range('0', '9').bitmask().to_u64()
+    // Hardly any version is longer.
+    if n <= 32 { return low & ((1 << n) - 1) }
+    let all = low | (std.simd.u8x32.load(d, at + 32).in_range('0', '9').bitmask().to_u64() << 32)
     if n >= 64 { all } else { all & ((1 << n) - 1) }
 }
 
@@ -202,15 +226,19 @@ priv fn find_digits(d: [u8], at: u64, end: u64) -> u64 {
 /// because numbers in there matter less. 128 bytes past the start can be read.
 @overflow(wrap)
 pub fn Frame.of(d: [u8], a: u64, b: u64) -> Frame {
-    let f = Frame { words: [0; 4], lens: [0; 4], count: 0, head: 0 }
+    let f = Frame { words: [0; 4], masks: [0; 4], lens: [0; 4], count: 0, head: 0, head_mask: 0 }
     let mask = find_digits(d, a, b)
     let at: u64 = 0
     while f.count < 4 {
         let n = (mask >> at).trailing_zeros()
         if at >= 56 || n == 64 || n > (if f.count == 0 { 16 } else { 8 }) { break }
         for i in at..at + n { if d[a + i] == '.' && (is_alpha(d[a + i + 1]) || d[a + i + 1] == '~') { return f } }
-        if f.count == 0 { f.head = few(d, a, n) }
-        f.words[f.count] = few(d, a + at + n - std.num.min(n, 8), n)
+        if f.count == 0 {
+            f.head_mask = low_bytes(n)
+            f.head = std.bytes.load_u64_le(d, a) & f.head_mask
+        }
+        f.masks[f.count] = low_bytes(n)
+        f.words[f.count] = std.bytes.load_u64_le(d, a + at + n - std.num.min(n, 8)) & low_bytes(n)
         f.lens[f.count] = n
         f.count += 1
         at += n
@@ -220,26 +248,41 @@ pub fn Frame.of(d: [u8], a: u64, b: u64) -> Frame {
 }
 
 /// The numbers of `d[a..b]` that `f` covers, 16 bits each, the first one on top, and how many of
-/// them are there and have the same around them.
+/// them are there, have at most four digits and have the same around them.
 @inline(always) @overflow(wrap)
 pub fn Frame.numbers(f: Frame, d: [u8], a: u64, b: u64) -> (u64, u64) {
+    // Digits of the numbers not looked at yet.
     let mask = find_digits(d, a, b)
+    let text = d[a..a + 128]
     let out: u64 = 0
     let good: u64 = 0
-    let fits = true
+    // Not zero once something is different.
+    let bad = (std.bytes.load_u64_le(text, 0) & f.head_mask) ^ f.head
     let at: u64 = 0
     for i in 0..std.num.min(f.count, 4) {
-        let n = (mask >> (at & 63)).trailing_zeros()
-        if n != f.lens[i] || few(d, a + at + n - std.num.min(n, 8), n) != f.words[i] || (i == 0 && few(d, a, n) != f.head) { fits = false }
-        at += n & 63
-        let size = (~(mask >> (at & 63))).trailing_zeros()
-        let value = bsort.number.small(d, a + at, size)
-        if value > 0xFFFF || at + size > 63 { fits = false }
-        out |= (value & 0xFFFF) << (48 - 16 * i)
-        if fits { good += 1 }
+        let n = f.lens[i] & 31
+        // Digits have to come right after that, and none before.
+        let ahead = mask >> n
+        let size = (~ahead).trailing_zeros() & 63
+        bad |= (mask & ((1 << n) - 1)) | (~ahead & 1)
+        at += n
+        bad |= (std.bytes.load_u64_le(text, (at - std.num.min(n, 8)) & 63) & f.masks[i]) ^ f.words[i]
+        out = (out << 16) | short(text, at & 63, size)
         at += size
+        bad |= (at >> 6) | (if size > 4 { 1 } else { 0 })
+        good += if bad == 0 { 1 } else { 0 }
+        mask = ahead >> size
     }
-    (out, good)
+    (out << (16 * (4 - f.count)), good)
+}
+
+/// The number that the `n` digits from `at` on are, if those are one to four.
+@inline(always) @overflow(wrap)
+priv fn short(d: [u8], at: u64, n: u64) -> u64 {
+    // Zeros go before the digits. Then neighbors join into numbers of two digits, and those into one.
+    let v = ((std.bytes.load_u32_le(d, at).to_u64() ^ 0x3030_3030) << (32 - 8 * std.num.min(n, 4))) & 0xFFFF_FFFF
+    let v = (v * 10 + (v >> 8)) & 0xFF_00FF
+    ((v * 0x64_0001) >> 16) & 0xFFFF
 }
 
 /// What [[encode_runs]] makes of `n` bytes of text without its suffix and with it, or at least the

@@ -43,6 +43,11 @@ pub fn Desk.new() -> Desk {
 /// Orders `k.recs[i..j]`, which tie in all stages before `rest.stage`.
 pub fn refine(p: bsort.key.Plan, al: bsort.collate.Alphabet, d: [u8], rest: bsort.level.Rest, i: u64, j: u64, mut k: Desk) needs { bsort.locale.C } {
     if j - i < 2 { return }
+    if rest.alike && !p.translates(rest.stage) {
+        let is_text = rest.stage < p.keys.len() && p.keys[rest.stage].kind == .Text
+        if is_text && by_next(p, al, d, rest.stage, i, j, mut k) { return }
+        if p.locale.collates && (is_text || rest.stage == p.line_stage()) && (by_case(p, al, d, rest.stage, i, j, mut k) || by_few(p, al, d, rest.stage, i, j, mut k)) { return }
+    }
     match bsort.level.head_of(p, al, rest.stage) {
         .Nothing => finish(p, rest.same, i, j, mut k)
         .Line => by_line(p, d, rest.shared, i, j, mut k)
@@ -51,6 +56,192 @@ pub fn refine(p: bsort.key.Plan, al: bsort.collate.Alphabet, d: [u8], rest: bsor
         .Encoded => if rest.shared <= MOST_CODED && bsort.level.is_plain_version(p, rest.stage) { by_version(p, al, d, rest, i, j, mut k) } else { by_text(p, al, d, rest, i, j, mut k) }
         _ => by_text(p, al, d, rest, i, j, mut k)
     }
+}
+
+/// Goes on with the next key if all lines have the same text in this one, as lines that tie often do.
+/// If that is a number, it gets read on the way. False if they don't, and nothing is done.
+@inline(never) @overflow(wrap)
+priv fn by_next(p: bsort.key.Plan, al: bsort.collate.Alphabet, d: [u8], stage: u64, i: u64, j: u64, mut k: Desk) -> bool needs { bsort.locale.C } {
+    let next = p.next_stage(stage)
+    let number = next < p.keys.len() && bsort.level.head_of(p, al, next) == .Number
+    let one = p.keys[stage]
+    let two = p.keys[if number { next } else { stage }]
+    let (a, b) = text_of(p, stage, d, k.recs[i].loc)
+    let len = b - a
+    let start = bsort.record.chunk(d, a, b)
+    let more = bsort.record.chunk(d, a + 8, b)
+    // The last line is as good as any to find out early.
+    for x in j - 1..2 * j - i {
+        let r = if x < j { k.recs[x] } else { k.recs[i + (x - j)] }
+        let from = bsort.record.start_of(r.loc)
+        let to = bsort.record.end_of(d, p.delim, r.loc)
+        let ((s, e), (u, v)) = if number { bsort.key.find_two(p, one, two, d, from, to) } else { (bsort.key.find_key(p, one, d, from, to), (from, from)) }
+        if e - s != len || bsort.record.chunk(d, s, e) != start || bsort.record.chunk(d, s + 8, e) != more { return false }
+        if len > 16 && !std.bytes.eq(d[s + 16..e], d[a + 16..b]) { return false }
+        if number && x >= j { k.recs[i + (x - j)].key = bsort.key.number_head(p, two, d, u, v) }
+    }
+    if number { by_heads(p, al, d, next, i, j, mut k) } else { refine(p, al, d, bsort.level.Rest.start(next), i, j, mut k) }
+    true
+}
+
+/// A text of up to 16 bytes, and which bits of those are part of it.
+@derive(Copy)
+priv struct Short { start: u64, more: u64, in_start: u64, in_more: u64, len: u64 }
+
+@inline(always) @overflow(wrap)
+priv fn Short.of(d: [u8], a: u64, len: u64) -> Short {
+    let m = std.num.min(len, 8)
+    let n = len - m
+    Short {
+        start: std.bytes.load_u64_le(d, a), more: std.bytes.load_u64_le(d, a + 8), len,
+        in_start: ~((std.u64.MAX << (4 * m)) << (4 * m)), in_more: ~((std.u64.MAX << (4 * n)) << (4 * n)),
+    }
+}
+
+/// Zero if the `len` bytes at `d[a]` are that text.
+@inline(always)
+priv fn Short.differs(s: Short, d: [u8], a: u64, len: u64) -> u64 {
+    ((std.bytes.load_u64_le(d, a) ^ s.start) & s.in_start) | ((std.bytes.load_u64_le(d, a + 8) ^ s.more) & s.in_more) | (len ^ s.len)
+}
+
+const CASE: u64 = 0x2020_2020_2020_2020
+
+/// Whether every byte of `x` that `within` covers is a lower-case letter.
+@overflow(wrap)
+priv fn are_letters(x: u64, within: u64) -> bool {
+    let high: u64 = 0x8080_8080_8080_8080
+    let low = x & ~high
+    let from_a = low + 0x1F1F_1F1F_1F1F_1F1F
+    let past_z = low + 0x0505_0505_0505_0505
+    from_a & ~past_z & ~x & high & within == high & within
+}
+
+/// Which bytes are upper-case letters, if all are letters: a bit for each, the first one on top.
+@inline(always) @overflow(wrap)
+priv fn capitals(x: u64, within: u64) -> u64 { (((~x & within & CASE) >> 5) * 0x8040_2010_0804_0201) >> 56 }
+
+/// Orders lines whose texts in this stage are short words that only differ in case. That takes a bit
+/// per letter. False if they aren't, and nothing is done.
+@inline(never) @overflow(wrap)
+priv fn by_case(p: bsort.key.Plan, al: bsort.collate.Alphabet, d: [u8], stage: u64, i: u64, j: u64, mut k: Desk) -> bool needs { bsort.locale.C } {
+    if al.cases == .Unknown { return false }
+    let whole = stage == p.line_stage()
+    let recs = k.recs.view_of_mut()
+    let (a, b) = text_of(p, stage, d, recs[i].loc)
+    if b - a > 16 { return false }
+    let s = Short.of(d, a, b - a)
+    if !are_letters(s.start | CASE, s.in_start) || !are_letters(s.more | CASE, s.in_more) { return false }
+    // What it does with each line depends on where the text is and how long.
+    let differs = if !whole { differences(p, stage, s, false, true, d, recs[i..j]) } else if s.len > 8 { differences(p, stage, s, true, true, d, recs[i..j]) } else { differences(p, stage, s, true, false, d, recs[i..j]) }
+    if differs & ~CASE != 0 { return false }
+    if differs != 0 {
+        let flip: u64 = if (al.cases == .UpperFirst) != p.is_reverse(stage) { 0xFFFF } else { 0 }
+        let least = std.u64.MAX
+        let most: u64 = 0
+        for x in i..j {
+            let (a, _) = text_of(p, stage, d, recs[x].loc)
+            let key = ((capitals(std.bytes.load_u64_le(d, a), s.in_start) << 8) | capitals(std.bytes.load_u64_le(d, a + 8), s.in_more)) ^ flip
+            recs[x].key = key
+            least = std.num.min(least, key)
+            most = std.num.max(most, key)
+        }
+        if !(whole && !p.unique && by_two(least, most, mut recs[i..j])) { k.tally.sort(mut k.recs[i..j]) }
+    } else if !whole || p.unique { for x in i..j { recs[x].key = 0 } }
+    if whole && !p.unique { return true }
+    each_tie(p, al, d, bsort.level.Rest.start(p.next_stage(stage)), i, j, mut k)
+    true
+}
+
+/// The bits in which any of the texts differs from `s`. Different lengths set the lowest.
+@inline(always) @overflow(wrap)
+priv fn differences(p: bsort.key.Plan, stage: u64, s: Short, whole: bool, long: bool, d: [u8], recs: [bsort.record.Rec]) -> u64 {
+    let start: u64 = 0
+    let more: u64 = 0
+    let len: u64 = 0
+    for r in recs {
+        let (a, b) = if whole { (bsort.record.start_of(r.loc), bsort.record.end_of(d, p.delim, r.loc)) } else { text_of(p, stage, d, r.loc) }
+        start |= std.bytes.load_u64_le(d, a) ^ s.start
+        if long { more |= std.bytes.load_u64_le(d, a + 8) ^ s.more }
+        len |= (b - a) ^ s.len
+    }
+    (start & s.in_start) | (more & s.in_more) | (if len != 0 { 1 } else { 0 })
+}
+
+/// Orders lines whose keys are one of two. Those with the same key are the same byte for byte, so
+/// one can stand for another. False if there are more keys, and nothing is done.
+@overflow(wrap)
+priv fn by_two(least: u64, most: u64, mut recs: [bsort.record.Rec]) -> bool {
+    let first: u64 = 0
+    let last: u64 = 0
+    for r in recs {
+        first += if r.key == least { 1 } else { 0 }
+        last += if r.key == most { 1 } else { 0 }
+    }
+    if first + last != recs.len() { return false }
+    let x: u64 = 0
+    while recs[x].key != least { x += 1 }
+    let y: u64 = 0
+    while recs[y].key != most { y += 1 }
+    let one = recs[x]
+    let two = recs[y]
+    for i in 0..first { recs[i] = one }
+    for i in first..recs.len() { recs[i] = two }
+    true
+}
+
+/// Orders lines by their texts in this stage if few of those are different and all are short, as with
+/// words that sometimes are capitalized. False if not, and nothing is done.
+@inline(never) @overflow(wrap)
+priv fn by_few(p: bsort.key.Plan, al: bsort.collate.Alphabet, d: [u8], stage: u64, i: u64, j: u64, mut k: Desk) -> bool needs { bsort.locale.C } {
+    if j - i < 4 { return false }
+    let recs = k.recs.view_of_mut()
+    let (a, b) = text_of(p, stage, d, recs[i].loc)
+    if b - a > 16 { return false }
+    let known: [Short; 8] = [Short.of(d, a, b - a); 8]
+    let count: u64 = 1
+    let id: u64 = 0
+    k.distinct.clear()
+    k.distinct.push(bsort.record.Span { at: a, len: b - a, line: 0 })
+    for x in i..j {
+        let (a, b) = text_of(p, stage, d, recs[x].loc)
+        // Most often it is the same as that of the line before.
+        if known[id & 7].differs(d, a, b - a) != 0 {
+            if b - a > 16 { return false }
+            id = 0
+            while id < count && known[id & 7].differs(d, a, b - a) != 0 { id += 1 }
+            if id == count {
+                // Where most are different, their first codes tell them apart for less.
+                if count == FEW || (count > 1 && x - i < 2 * count) { return false }
+                known[id & 7] = Short.of(d, a, b - a)
+                k.distinct.push(bsort.record.Span { at: a, len: b - a, line: 0 })
+                count += 1
+            }
+        }
+        recs[x].key = id
+    }
+    k.mixed = false
+    if count > 1 {
+        k.rank = 0
+        rank_distinct(p, stage, d, mut k)
+        let ranks: [u64; 8] = [0; 8]
+        for x in 0..count { ranks[x & 7] = if p.is_reverse(stage) { count - 1 - k.ranks[x] } else { k.ranks[x] } }
+        let recs = k.recs.view_of_mut()
+        for x in i..j { recs[x].key = ranks[recs[x].key & 7] }
+        // One text after another moves to the front of what is left.
+        let at = i
+        for rank in 0..count - 1 {
+            for x in at..j {
+                let r = recs[x]
+                if r.key != rank { continue }
+                recs[x] = recs[at]
+                recs[at] = r
+                at += 1
+            }
+        }
+    }
+    if stage == p.line_stage() && !k.mixed && !p.unique { return true }
+    each_tie(p, al, d, bsort.level.Rest.start(p.next_stage(stage)), i, j, mut k)
+    true
 }
 
 /// Versions whose keys share more bytes than this probably share many more.
@@ -62,7 +253,7 @@ const MOST_CODED: u64 = 48
 priv fn by_version(p: bsort.key.Plan, al: bsort.collate.Alphabet, d: [u8], rest: bsort.level.Rest, i: u64, j: u64, mut k: Desk) needs { bsort.locale.C } {
     if rest.shared != 0 && rest.coded && by_numbers(p, d, rest.stage, i, j, mut k) {
         // Numbers don't have to be looked at again.
-        return each_tie(p, al, d, bsort.level.Rest { stage: rest.stage, shared: rest.shared, coded: false, same: false }, i, j, mut k)
+        return each_tie(p, al, d, bsort.level.Rest { stage: rest.stage, shared: rest.shared, coded: false, alike: true, same: false }, i, j, mut k)
     }
     let stage = rest.stage
     let flip: u64 = if p.is_reverse(stage) { std.u64.MAX } else { 0 }
@@ -70,11 +261,11 @@ priv fn by_version(p: bsort.key.Plan, al: bsort.collate.Alphabet, d: [u8], rest:
         let (a, b) = text_of(p, stage, d, k.recs[x].loc)
         let (key, used) = bsort.version.part(d, a, b, rest.shared, mut k.room, mut k.keys)
         // No key is the start of another, so if one ends where they are alike, all are the same.
-        if x == i && used <= rest.shared { return refine(p, al, d, bsort.level.Rest { stage: p.next_stage(stage), shared: 0, coded: false, same: false }, i, j, mut k) }
+        if x == i && used <= rest.shared { return refine(p, al, d, bsort.level.Rest.start(p.next_stage(stage)), i, j, mut k) }
         k.recs[x].key = key ^ flip
     }
     k.tally.sort(mut k.recs[i..j])
-    each_tie(p, al, d, bsort.level.Rest { stage, shared: rest.shared + 8, coded: false, same: false }, i, j, mut k)
+    each_tie(p, al, d, bsort.level.Rest { stage, shared: rest.shared + 8, coded: false, alike: true, same: false }, i, j, mut k)
 }
 
 /// Orders lines by the first numbers in their versions. False if something else comes before those.
@@ -86,17 +277,20 @@ priv fn by_numbers(p: bsort.key.Plan, d: [u8], stage: u64, i: u64, j: u64, mut k
     let f = bsort.version.Frame.of(d, a, b)
     let count = f.count
     if count == 0 { return false }
+    let whole = p.keys[stage].is_line()
+    let recs = k.recs.view_of_mut()
     for x in i..j {
-        let (a, b) = text_of(p, stage, d, k.recs[x].loc)
+        let loc = recs[x].loc
+        let (a, b) = if whole { (bsort.record.start_of(loc), bsort.record.end_of(d, p.delim, loc)) } else { text_of(p, stage, d, loc) }
         if a + 128 > d.len() { return false }
         let (key, good) = f.numbers(d, a, b)
-        k.recs[x].key = key
+        recs[x].key = key
         count = std.num.min(count, good)
     }
     if count == 0 { return false }
     let drop = 64 - 16 * count
     let flip: u64 = if p.is_reverse(stage) { std.u64.MAX } else { 0 }
-    for x in i..j { k.recs[x].key = (k.recs[x].key >> drop) ^ flip }
+    for x in i..j { recs[x].key = (recs[x].key >> drop) ^ flip }
     k.tally.sort(mut k.recs[i..j])
     true
 }
@@ -141,8 +335,8 @@ priv fn by_bytes(p: bsort.key.Plan, al: bsort.collate.Alphabet, d: [u8], rest: b
         let b = a + 1
         while b < j && k.recs[b].key == key { b += 1 }
         if b - a > 1 {
-            let next = if nuls == 0 && (key ^ flip) & 0xFF == 0 { bsort.level.Rest { stage: p.next_stage(rest.stage), shared: 0, coded: false, same: false } } else {
-                bsort.level.Rest { stage: rest.stage, shared: rest.shared + 8, coded: false, same: false }
+            let next = if nuls == 0 && (key ^ flip) & 0xFF == 0 { bsort.level.Rest.start(p.next_stage(rest.stage)) } else {
+                bsort.level.Rest { stage: rest.stage, shared: rest.shared + 8, coded: false, alike: true, same: false }
             }
             refine(p, al, d, next, a, b, mut k)
         }
@@ -195,6 +389,11 @@ priv fn by_number(p: bsort.key.Plan, al: bsort.collate.Alphabet, d: [u8], stage:
         let (a, b) = bsort.key.range_of(p, stage, d, bsort.record.start_of(loc), bsort.record.end_of(d, p.delim, loc))
         k.recs[x].key = bsort.key.number_head(p, key, d, a, b)
     }
+    by_heads(p, al, d, stage, i, j, mut k)
+}
+
+/// Orders lines by their keys, which are the heads of numbers, and then by what is left.
+priv fn by_heads(p: bsort.key.Plan, al: bsort.collate.Alphabet, d: [u8], stage: u64, i: u64, j: u64, mut k: Desk) needs { bsort.locale.C } {
     k.tally.sort(mut k.recs[i..j])
     let next = p.next_stage(stage)
     let a = i
@@ -202,8 +401,8 @@ priv fn by_number(p: bsort.key.Plan, al: bsort.collate.Alphabet, d: [u8], stage:
         let head = k.recs[a].key
         let b = a + 1
         while b < j && k.recs[b].key == head { b += 1 }
-        let done = bsort.number.is_exact(if key.reverse { ~head } else { head })
-        if b - a > 1 { refine(p, al, d, bsort.level.Rest { stage: if done { next } else { stage }, shared: 0, coded: !done, same: false }, a, b, mut k) }
+        let done = bsort.number.is_exact(if p.keys[stage].reverse { ~head } else { head })
+        if b - a > 1 { refine(p, al, d, bsort.level.Rest { stage: if done { next } else { stage }, shared: 0, coded: !done, alike: !done, same: false }, a, b, mut k) }
         a = b
     }
 }
@@ -252,7 +451,7 @@ priv fn by_text(p: bsort.key.Plan, al: bsort.collate.Alphabet, d: [u8], rest: bs
     }
     // Lines that are the same can go in any order.
     if stage == p.line_stage() && !k.mixed && !p.unique { return }
-    each_tie(p, al, d, bsort.level.Rest { stage: p.next_stage(stage), shared: 0, coded: false, same: false }, i, j, mut k)
+    each_tie(p, al, d, bsort.level.Rest.start(p.next_stage(stage)), i, j, mut k)
 }
 
 /// Gives the next rank to `k.order[i..j]`.
@@ -315,6 +514,14 @@ priv fn by_key(p: bsort.key.Plan, stage: u64, src: [u8], i: u64, j: u64, mut k: 
     if x == j { return settle(i, j, mut k) }
     // Encoding a version takes less time than finding out if it's new.
     if stage < p.keys.len() && p.keys[stage].kind == .Version { list_all(i, j, mut k) } else { list_distinct(src, i, j, mut k) }
+    rank_distinct(p, stage, src, mut k)
+    k.rank += 1
+    for y in i..j { k.order[y].key = k.ranks[k.order[y].key] }
+    k.tally.sort(mut k.order[i..j])
+}
+
+/// Works out how the texts in `k.distinct` rank by their whole keys, from `k.rank` on.
+priv fn rank_distinct(p: bsort.key.Plan, stage: u64, src: [u8], mut k: Desk) needs { bsort.locale.C } {
     k.keys.clear()
     k.made.clear()
     k.names.clear()
@@ -334,9 +541,6 @@ priv fn by_key(p: bsort.key.Plan, stage: u64, src: [u8], i: u64, j: u64, mut k: 
         if y > 0 { if bsort.record.same(made, k.names[y - 1].loc, k.names[y].loc) { k.mixed = true } else { k.rank += 1 } }
         k.ranks[k.names[y].loc] = k.rank
     }
-    k.rank += 1
-    for y in i..j { k.order[y].key = k.ranks[k.order[y].key] }
-    k.tally.sort(mut k.order[i..j])
 }
 
 @inline

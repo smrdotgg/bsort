@@ -88,6 +88,10 @@ pub fn Plan.is_plain(p: Plan) -> bool {
 @inline
 pub fn Plan.has_tail(p: Plan) -> bool { p.last_resort && !p.locale.collates && !p.last_reverse }
 
+/// How two normal keys order, given how lines go out.
+@inline
+pub fn Plan.order(p: Plan, a: [u8], b: [u8]) -> std.Ordering { if p.backwards { std.bytes.cmp(b, a) } else { std.bytes.cmp(a, b) } }
+
 /// The stage that compares whole lines.
 @inline(always)
 pub fn Plan.line_stage(p: Plan) -> u64 { p.keys.len() }
@@ -131,13 +135,45 @@ pub fn range_of(p: Plan, stage: u64, d: [u8], from: u64, to: u64) -> (u64, u64) 
 /// Where a key starts and ends in the line `d[from..to]`. 64 bytes past it must be readable.
 @inline @overflow(wrap)
 pub fn find_key(p: Plan, k: Key, d: [u8], from: u64, to: u64) -> (u64, u64) {
-    let fields = k.from_char == 0 && k.to_char == 0 && !k.from_blanks && k.to_field >= k.from_field
+    let fields = k.is_fields()
     if fields && p.tab != NONE { return find_fields(p.tab, k.from_field, k.to_field, d, from, to) }
     if fields && p.locale.classes.common_blanks { return find_fields(NONE, k.from_field, k.to_field, d, from, to) }
     let start = key_start(p, k, d, from, to)
     let end = key_end(p, k, d, from, to)
     (start, if end < start { start } else { end })
 }
+
+/// [[find_key]] for two keys at once. Most lines are short and most keys whole fields, one after the
+/// other, and then one look at the separators tells where both are.
+@inline(always) @overflow(wrap)
+pub fn find_two(p: Plan, j: Key, k: Key, d: [u8], from: u64, to: u64) -> ((u64, u64), (u64, u64)) {
+    let len = to - from
+    if p.tab == NONE || len >= 64 || !j.is_fields() || !k.is_fields() || j.to_field >= k.from_field || k.to_field == NONE {
+        return (find_key(p, j, d, from, to), find_key(p, k, d, from, to))
+    }
+    // Where fields end that weren't passed yet.
+    let ends = std.bytes.mask64(d, from, p.tab.to_u8()) & ((1 << len) - 1)
+    let a: u64 = 0
+    for _ in 0..j.from_field {
+        a = ends.trailing_zeros() + 1
+        ends &= ends - 1
+    }
+    for _ in j.from_field..j.to_field { ends &= ends - 1 }
+    let b = ends.trailing_zeros()
+    let c: u64 = 0
+    for _ in j.to_field..k.from_field {
+        c = ends.trailing_zeros() + 1
+        ends &= ends - 1
+    }
+    for _ in k.from_field..k.to_field { ends &= ends - 1 }
+    let e = ends.trailing_zeros()
+    // All past the end if there are fewer fields.
+    ((from + std.num.min(a, len), from + std.num.min(b, len)), (from + std.num.min(c, len), from + std.num.min(e, len)))
+}
+
+/// Whether the key is whole fields.
+@inline(always)
+priv fn Key.is_fields(k: Key) -> bool { k.from_char == 0 && k.to_char == 0 && !k.from_blanks && k.to_field >= k.from_field }
 
 /// Where whole fields `first..=last` start and end, found in one go. `tab` is as in [[Plan]], and
 /// blanks are the usual ones.
