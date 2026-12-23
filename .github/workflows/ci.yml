@@ -5,12 +5,16 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      seconds:
+        description: How long each part compares random command lines
+        default: "600"
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 jobs:
@@ -62,7 +66,7 @@ jobs:
           - { name: macos-arm64, part: { name: debug, args: "--only=--debug" } }
           - { name: macos-arm64, part: { name: locales, args: "--locales=$locales" } }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -86,13 +90,15 @@ jobs:
           echo "locales=$(ls locales | paste -sd,)" >> "$GITHUB_ENV"; echo "LOCPATH=$PWD/locales" >> "$GITHUB_ENV"
       # One stream of command lines per core, new ones every time.
       - shell: bash
+        env:
+          SECS: ${{ inputs.seconds || '60' }}
         run: |
           gnu=$(command -v gsort || echo /usr/bin/sort); "$gnu" --version | head -1
           for i in 1 2 3 4; do
-            python3 ${{ matrix.part.script || 'tests/fuzz.py' }} ./bsort --gnu "$gnu" --seconds 60 --seed "$((GITHUB_RUN_ID % 1000000 * 10 + i))0000" ${{ matrix.part.args }} > "part$i.txt" 2>&1 & jobs+=($!)
+            python3 ${{ matrix.part.script || 'tests/fuzz.py' }} ./bsort --gnu "$gnu" --seconds "$SECS" --seed "$((GITHUB_RUN_ID % 1000000 * 10 + i))000000" ${{ matrix.part.args }} > "part$i.txt" 2>&1 & jobs+=($!)
           done
-          (cd "$RUNNER_TEMP" && python3 "$GITHUB_WORKSPACE/tests/floats.py" "$GITHUB_WORKSPACE/bsort" --gnu "$gnu" --seconds 30) > part5.txt 2>&1 & jobs+=($!)
-          if [ "${{ runner.os }}" = Linux ]; then python3 tests/collate.py ./bsort --seconds 30 --seed "$((GITHUB_RUN_ID % 1000000))000" ${locales:+--locales "$locales"} > part6.txt 2>&1 & jobs+=($!); fi
+          (cd "$RUNNER_TEMP" && python3 "$GITHUB_WORKSPACE/tests/floats.py" "$GITHUB_WORKSPACE/bsort" --gnu "$gnu" --seconds $((SECS / 2))) > part5.txt 2>&1 & jobs+=($!)
+          if [ "${{ runner.os }}" = Linux ]; then python3 tests/collate.py ./bsort --seconds $((SECS / 2)) --seed "$((GITHUB_RUN_ID % 1000000))000" ${locales:+--locales "$locales"} > part6.txt 2>&1 & jobs+=($!); fi
           code=0; for j in "${jobs[@]}"; do wait "$j" || code=1; done
           cat part?.txt; exit $code
 

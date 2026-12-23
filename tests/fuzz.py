@@ -53,7 +53,8 @@ def text(r, sep, end):
     out = end.join(lines)
     if lines and r.random() < 0.8: out += end
     data = out.encode("utf-8", "surrogateescape")
-    if r.random() < 0.05: data = bytes(r.randrange(256) for _ in range(r.randrange(300)))
+    # On x64, GNU sort takes 0x80 for a thousands separator where the locale has none.
+    if r.random() < 0.05: data = bytes(r.randrange(256) for _ in range(r.randrange(300))).replace(b"\x80", b"\x81")
     return data
 
 
