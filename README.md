@@ -86,7 +86,7 @@ What differs:
 
 ## How it works
 
-- Every line gets eight bytes that order like the start of its key: text, a number or a version. Lines are split into 259 buckets by those, then into more by the next eight, until few enough are left to compare. Most lines are never looked at twice.
+- Every line gets eight bytes that order like the start of its key: text, a number or a version. Lines are split into 259 buckets by those, then into more by the next eight, until few enough are left to compare.
 - For text in a locale, those bytes are one code per letter, made from the weights in the C library's own tables. GNU sort has the C library compare whole texts every time; here only lines that tie need that much.
 - Fields and line ends are found 64 bytes at a time.
 - All cores split, sort and write at once. Inputs beyond the memory limit are sorted in pieces, written to temporary files and merged.
