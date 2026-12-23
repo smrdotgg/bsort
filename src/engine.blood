@@ -115,15 +115,18 @@ priv fn Round.key_in(r: Round, bucket: u64) -> u64 {
     0
 }
 
-/// Reads a byte of every line, in the hope that the next to need it finds the line in the cache.
-/// Nothing else happens here, so that many reads can wait for memory at the same time.
+/// Reads bytes of every line, so that whoever needs it next finds it in the cache. Nothing else
+/// happens here, which lets many reads wait for memory at the same time. Finding fields looks at 64
+/// bytes at once, however short the line is.
 @inline(never) @overflow(wrap)
-priv fn warm(d: [u8], recs: [bsort.record.Rec]) -> u8 {
+priv fn warm(d: [u8], recs: [bsort.record.Rec], fields: bool) -> u8 {
     let x: u8 = 0
     for r in recs {
         let at = bsort.record.start_of(r.loc)
+        let n = r.loc & bsort.record.LEN_MAX
         x ^= d[at]
-        if r.loc & bsort.record.LEN_MAX >= 64 { x ^= d[at + 64] }
+        if fields { x ^= d[at + 63] }
+        if n >= 64 { x ^= d[at + std.num.min(n, 127)] }
     }
     x
 }
@@ -141,7 +144,7 @@ priv fn settle(p: bsort.key.Plan, al: bsort.collate.Alphabet, d: [u8], r: Round,
         seen += n
     }
     let n = k.recs.len()
-    k.warmth ^= warm(d, k.recs)
+    k.warmth ^= warm(d, k.recs, !p.keys.is_empty())
     if r.level.is_single(piece.bucket) {
         if r.level.rest(p, piece.bucket, k.recs[0].key).stage == p.end_stage() { return }
     } else { bsort.record.sort_keys(mut k.recs.view_of_mut()) }
