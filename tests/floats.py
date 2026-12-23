@@ -46,6 +46,8 @@ def main():
         data = "\n".join(text).encode() + b"\n"
         for options in (["-g", "-s"], ["-g", "-u"]):
             runs = [subprocess.run([t] + options, input=data, env=env, capture_output=True) for t in (o.gnu, o.bsort)]
+            # Apple's strtold has assertions that some long numbers fail, which ends GNU sort.
+            if runs[0].returncode < 0: continue
             want, got = [x.stdout for x in runs]
             if want != got:
                 w, g = want.split(b"\n"), got.split(b"\n")
