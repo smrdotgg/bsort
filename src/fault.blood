@@ -40,12 +40,7 @@ pub fn Fault.io(what: str, name: str, e: std.os.Errno) -> Fault { Fault.os("$wha
 /// Something the system refused to do.
 pub fn Fault.os(move text: str, e: std.os.Errno) -> Fault { Fault { lines: [Line { text, named: true, errno: .Some(e) }], code: TROUBLE } }
 
-/// The usual words for an error. The C library knows some that the standard library doesn't.
-priv fn reason(e: std.os.Errno) -> str needs { bsort.locale.C } {
-    if e.name() == "" && bsort.locale.C.strerror(e.code) is .Some(s) { s.to_str() ?? e.message() } else { e.message() }
-}
-
-pub fn Fault.print(f: Fault, program: [u8]) needs { std.os.Libc, bsort.locale.C } {
+pub fn Fault.print(f: Fault, program: [u8]) needs { std.os.Libc } {
     let out = std.bytes.Bytes.new()
     for l in f.lines {
         if l.named {
@@ -55,7 +50,7 @@ pub fn Fault.print(f: Fault, program: [u8]) needs { std.os.Libc, bsort.locale.C 
         out.push_str(l.text)
         if l.errno is .Some(e) {
             out.push_str(": ")
-            out.push_str(reason(e))
+            out.push_str(bsort.errno.text(e))
         }
         out.push_byte('\n')
     }

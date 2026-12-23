@@ -17,15 +17,18 @@ priv fn read_small(path: str) -> std.bytes.Bytes needs { std.os.Libc } {
 }
 
 /// All of the machine's memory, in bytes.
-pub fn physical() -> u64 needs { bsort.posix.Calls } {
-    let mac = std.os.target() is .MacOs
-    let pages = bsort.posix.Calls.sysconf(if mac { 200 } else { 85 })
-    let size = bsort.posix.Calls.sysconf(if mac { 29 } else { 30 })
+pub fn physical() -> u64 needs { std.os.Libc, Machine } {
+    if std.os.target() is .Linux { return kilobytes(read_small("/proc/meminfo").view_of(), "MemTotal:") ?? 1 << 30 }
+    let pages = Machine.sysconf(200)
+    let size = Machine.sysconf(29)
     if pages <= 0 || size <= 0 { 1 << 30 } else { pages.to_u64() * size.to_u64() }
 }
 
+/// macOS tells how much memory there is only this way.
+pub shareable extern service Machine { fn sysconf(name: i32) -> i64 = "sysconf"; }
+
 /// What can be had without pushing anything out, or without outgrowing the container.
-pub fn available() -> u64 needs { std.os.Libc, bsort.posix.Calls } {
+pub fn available() -> u64 needs { std.os.Libc, Machine } {
     let free = kilobytes(read_small("/proc/meminfo").view_of(), "MemAvailable:") ?? physical() / 2
     let limit = number(read_small("/sys/fs/cgroup/memory.max").view_of()) ?? std.u64.MAX
     let used = number(read_small("/sys/fs/cgroup/memory.current").view_of()) ?? 0
@@ -33,43 +36,30 @@ pub fn available() -> u64 needs { std.os.Libc, bsort.posix.Calls } {
 }
 
 pub shareable extern service Pages {
-    /// Copying nothing gives the address of a buffer.
-    fn address(@ptr mut d: [u8], from: std.ffi.CStr, n: std.ffi.CSize) -> u64 = "memcpy";
-    fn address_of(@ptr mut v: [bsort.record.Rec], from: std.ffi.CStr, n: std.ffi.CSize) -> u64 = "memcpy";
-    fn advise(at: u64, n: std.ffi.CSize, advice: i32) -> i32 = "madvise";
-    fn mmap(@ptr mut at: [u8], n: std.ffi.CSize, access: i32, flags: i32, raw: i32, from: i64) -> i64 = "mmap";
-    fn madvise(@ptr mut at: [u8], n: std.ffi.CSize, advice: i32) -> i32 = "madvise";
-    fn signal(which: i32, handler: std.ffi.CFn<fn(i32)>) -> u64 = "signal";
+    /// The one thing asked of the system that `std` has no way to ask.
+    fn advise(@ptr from: [bsort.record.Rec], n: std.ffi.CSize, advice: i32) -> i32 = "madvise";
+    fn advise_text(@ptr from: [u8], n: std.ffi.CSize, advice: i32) -> i32 = "madvise";
+    /// Where [[file_shrank]] is.
     @c_symbol("bsort_file_shrank") fn file_shrank() -> std.ffi.CFn<fn(i32)>;
-}
-
-/// What a signal handler may call, and what ends the program.
-pub extern service Last {
-    fn write(raw: i32, text: [u8]) -> std.ffi.CSize = "write";
-    fn _exit(code: i32) = "_exit";
 }
 
 const SIGBUS: i32 = if std.os.linux() { 7 } else { 10 }
 
 /// Runs when reading a page of a mapped file fails, mostly because the file has become shorter.
 @c_fn("bsort_file_shrank", signal_safe: true)
-priv fn file_shrank(_: i32) needs { Last } {
-    let _ = Last.write(2, "bsort: read failed: an input file got shorter while it was sorted, or could not be read\n")
-    Last._exit(2)
+priv fn file_shrank(_: i32) needs { std.os.Libc, std.sys.ProcSys } {
+    let _ = try { std.os.Libc.write(2, "bsort: read failed: an input file got shorter while it was sorted, or could not be read\n")? }
+    std.sys.ProcSys._exit(2)
 }
 
 /// Has the process end with a message if a mapped file turns out to be shorter than it was.
-pub fn watch_files() needs { Pages } { let _ = Pages.signal(SIGBUS, Pages.file_shrank()) }
-
-const READ_WRITE: i32 = 3
-const PRIVATE_FIXED: i32 = 0x12
-const MADV_WILLNEED: i32 = 3
-/// Files can be mapped at multiples of this on every system: the largest page there is.
-pub const PAGE: u64 = 1 << 16
+pub fn watch_files() needs { Pages, std.sys.ProcSys } { let _ = std.sys.ProcSys.signal(SIGBUS, Pages.file_shrank().raw()) }
 
 const MADV_HUGEPAGE: i32 = 14
 /// Less memory than this isn't worth asking for huge pages.
 const MIN_HUGE: u64 = 1 << 22
+/// Records in a page of the usual size.
+const IN_PAGE: u64 = 256
 
 /// Room for `n` records, in huge pages if the system has them. It takes a system several times as
 /// long to come up with small ones.
@@ -77,38 +67,29 @@ const MIN_HUGE: u64 = 1 << 22
 pub fn records(n: u64) -> Vec<bsort.record.Rec> needs { Pages } {
     let v: Vec<bsort.record.Rec> = Vec.with_capacity(n)
     if n * 16 < MIN_HUGE || !(std.os.target() is .Linux) { return v }
-    // An empty list has no address.
-    v.push(bsort.record.ZERO)
-    let at = Pages.address_of(mut v.view_of_mut(), c"", std.ffi.CSize.from_u64(0))
+    for _ in 0..IN_PAGE { v.push(bsort.record.ZERO) }
+    for i in 0..IN_PAGE {
+        // Only the start of a page will do. The allocator puts a record's worth of its own before
+        // large blocks, so the first try is the one after that.
+        let at = IN_PAGE - 1 - i
+        let bytes = ((n - at) * 16) & ~4095u64
+        let from = v.view_of()[at..]
+        if Pages.advise(from, std.ffi.CSize.from_u64(bytes), MADV_HUGEPAGE) == 0 { break }
+    }
     v.clear()
-    let from = (at + 4095) & ~4095u64
-    let _ = Pages.advise(from, std.ffi.CSize.from_u64(((at + n * 16) & ~4095u64) - from), MADV_HUGEPAGE)
     v
 }
 
-/// How far into `d` the first page starts.
-pub fn first_page(mut d: [u8]) -> u64 needs { Pages } {
-    (PAGE - Pages.address(mut d, c"", std.ffi.CSize.from_u64(0)) % PAGE) % PAGE
-}
-
-/// Has the pages of `d`, which starts at one, show what a file holds from `at` on. Reading the file
-/// would copy it to new memory, which takes several times as long. Writing to `d` doesn't change
-/// the file. False if the file can't be mapped.
-pub fn map(mut d: [u8], raw: i32, at: u64) -> bool needs { Pages } {
-    let n = std.ffi.CSize.from_u64(d.len())
-    if Pages.mmap(mut d, n, READ_WRITE, PRIVATE_FIXED, raw, at.to_i64()) == -1 {
-        unmap(mut d)
-        return false
+/// The same for `n` bytes of text, which are zero.
+@overflow(wrap)
+pub fn text(n: u64) -> std.bytes.Bytes needs { Pages } {
+    let b = std.bytes.Bytes.zeroed(n)
+    if n < MIN_HUGE || !(std.os.target() is .Linux) { return b }
+    for i in 1..IN_PAGE + 1 {
+        let at = (IN_PAGE - i) * 16
+        if Pages.advise_text(b.view_of()[at..], std.ffi.CSize.from_u64((n - at) & ~4095u64), MADV_HUGEPAGE) == 0 { break }
     }
-    // Reads ahead, in case the file isn't in memory yet.
-    let _ = Pages.madvise(mut d, n, MADV_WILLNEED)
-    true
-}
-
-/// Makes the pages of `d` plain memory again.
-pub fn unmap(mut d: [u8]) needs { Pages } {
-    let anonymous = if std.os.target() is .MacOs { 0x1000 } else { 0x20 }
-    let _ = Pages.mmap(mut d, std.ffi.CSize.from_u64(d.len()), READ_WRITE, PRIVATE_FIXED | anonymous, -1, 0)
+    b
 }
 
 priv fn number(d: [u8]) -> Option<u64> {

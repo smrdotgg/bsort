@@ -264,7 +264,7 @@ priv fn share_of(n: u64, percent: u64) -> u64 {
 
 /// `-S`: kibibytes, unless a suffix says otherwise.
 @overflow(wrap)
-priv fn memory_of(d: [u8]) -> Amount needs { bsort.posix.Calls } {
+priv fn memory_of(d: [u8]) -> Amount needs { std.os.Libc, bsort.memory.Machine } {
     let at: u64 = 0
     let n = match count_at(d, mut at) {
         .Some(x) => x
@@ -374,7 +374,7 @@ priv fn bytes_of(d: [u8]) -> std.bytes.Bytes {
 }
 
 /// Acts on one option. `long` is its long name if that is how it was written.
-priv fn Reading.apply(mut r: Reading, letter: u8, long: str, d: [u8]) needs { std.os.Libc, bsort.posix.Calls } fails { bsort.fault.Fault } {
+priv fn Reading.apply(mut r: Reading, letter: u8, long: str, d: [u8]) needs { std.os.Libc, bsort.memory.Machine } fails { bsort.fault.Fault } {
     let one: [u8; 1] = [letter]
     let shown = if long == "" { "-${bsort.fault.text_of(one)}" } else { "--$long" }
     match letter {
@@ -458,7 +458,7 @@ priv fn old_keys_allowed() -> bool needs { std.sys.Env } {
 }
 
 /// Reads the command line.
-pub fn read(program: std.bytes.Bytes, args: Vec<std.bytes.Bytes>, move locale: bsort.locale.Locale) -> Command needs { std.os.Libc, std.sys.Env, bsort.posix.Calls } fails { bsort.fault.Fault } {
+pub fn read(program: std.bytes.Bytes, args: Vec<std.bytes.Bytes>, move locale: bsort.locale.Locale) -> Command needs { std.os.Libc, std.sys.Env, bsort.memory.Machine, bsort.locale.C, std.Unsafe } fails { bsort.fault.Fault } {
     let r = Reading {
         program: program.clone(), args: args.clone(), utf8: locale.utf8, flags: Flags {}, keys: [], key_flags: [],
         tab: bsort.key.NONE, delim: '\n', stable: false, unique: false, files: [], check: 0, merge: false,
@@ -587,7 +587,7 @@ priv fn Flags.onto(f: Flags, mut k: bsort.key.Key) {
 }
 
 /// Resolves the options against each other.
-priv fn Reading.finish(mut r: Reading, move locale: bsort.locale.Locale) -> Command needs { std.os.Libc, std.sys.Env } fails { bsort.fault.Fault } {
+priv fn Reading.finish(mut r: Reading, move locale: bsort.locale.Locale) -> Command needs { std.os.Libc, std.sys.Env, bsort.locale.C, std.Unsafe } fails { bsort.fault.Fault } {
     if r.files0 is .Some(list) { r.read_names(list.view_of())? }
     let g = r.flags
     for f in mut r.key_flags {
@@ -614,6 +614,7 @@ priv fn Reading.finish(mut r: Reading, move locale: bsort.locale.Locale) -> Comm
         if f.random { random = true }
         f.onto(mut r.keys[i])
     }
+    if r.debug || !r.keys.is_empty() { locale.complete() }
     let warnings: Vec<str> = []
     if r.debug {
         if r.check != 0 || r.output.is_some() {

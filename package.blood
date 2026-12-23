@@ -6,8 +6,8 @@ Package {
     entry: "bsort.main"
     ffi: Ffi {
         symbols: [
-            "strxfrm", "setlocale", "nl_langinfo", "strerror", "access",
-            "isblank", "isspace", "isprint", "isalnum", "toupper", "sysconf", "memcpy", "mmap", "madvise", "signal", "write", "_exit", "bsort_file_shrank", "strcoll", "wcwidth", "iswcntrl", "mbrtowc",
+            "strxfrm", "setlocale", "nl_langinfo",
+            "isblank", "isspace", "isprint", "isalnum", "toupper", "sysconf", "madvise", "bsort_file_shrank", "strcoll", "wcwidth", "iswcntrl", "mbrtowc",
         ]
     }
 }

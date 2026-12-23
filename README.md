@@ -120,9 +120,19 @@ What differs:
 
 - Every line gets eight bytes that order like the start of its key: text, a number or a version. Lines are split into 256 buckets by those, and two counting passes put each bucket in order. Only lines whose eight bytes are the same need another look, and often those bytes are all there is.
 - For text in a locale, those bytes are one code per letter, made from the weights in the C library's own tables. GNU sort has the C library compare whole texts every time; here only lines that tie need that much.
+- With `-u`, repeats of lines that a thread has just seen are dropped before they take any sorting.
 - Fields and line ends are found 64 bytes at a time. Numbers are read 16 digits at a time.
-- Files of 4 MB or more are mapped into memory instead of copied there.
+- A single file of 4 MB or more is mapped into memory instead of copied there.
 - All cores split, sort and write at once. Inputs beyond the memory limit are sorted in pieces, written to temporary files and merged.
+
+All of it is written in Blood: no C, no assembly. Blood's own library reaches files and threads through the system's C library, and bsort itself asks that for a few more things:
+
+- the rules of the locale: `setlocale`, `nl_langinfo`, `strcoll` and `strxfrm`. On Linux, bsort makes its keys from glibc's tables. It calls `strcoll` once, to check them, and `strxfrm` for `-R` or where a locale has no tables. Apple doesn't share its tables, so on a Mac `strxfrm` makes the keys of most text in a locale
+- which bytes are spaces, letters and so on, once at the start: `isspace`, `isblank`, `isprint`, `isalnum`, `toupper`
+- how wide characters are, for `--debug`: `mbrtowc`, `wcwidth`, `iswcntrl`
+- memory: `madvise` for huge pages on Linux, `sysconf` for how much a Mac has
+
+[tests/pure.py](tests/pure.py) keeps it at that.
 
 ## Build
 
@@ -141,6 +151,8 @@ tests/fuzz.py ./bsort         # random command lines, against the system's GNU s
 tests/deep.py ./bsort         # the same with big inputs
 tests/files.py ./bsort        # files that are mapped, in odd situations
 tests/messages.py ./bsort     # command lines that go wrong
+tests/pure.py                 # no C functions but those it lists
+tests/errors.py               # the words for errors, against the C library's
 ```
 
 ## License

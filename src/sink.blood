@@ -9,21 +9,22 @@ pub struct Sink {
     raw: i32
     pub memory: Lines
     pub store: bsort.store.Store
+    late: Option<Late>
 }
 
 /// A file that is open for writing.
 pub fn Sink.file(raw: i32) -> Sink {
-    Sink { to: .File, raw, memory: Lines.new(), store: bsort.store.Store.new([], .None, 0, 0, false) }
+    Sink { to: .File, raw, memory: Lines.new(), store: bsort.store.Store.new([], .None, 0, 0, false), late: .None }
 }
 
 /// The end of `memory`.
 pub fn Sink.memory(move memory: Lines) -> Sink {
-    Sink { to: .Memory, raw: -1, memory, store: bsort.store.Store.new([], .None, 0, 0, false) }
+    Sink { to: .Memory, raw: -1, memory, store: bsort.store.Store.new([], .None, 0, 0, false), late: .None }
 }
 
 /// The run that `store` has begun.
 pub fn Sink.run(move store: bsort.store.Store) -> Sink {
-    Sink { to: .Store, raw: -1, memory: Lines.new(), store }
+    Sink { to: .Store, raw: -1, memory: Lines.new(), store, late: .None }
 }
 
 /// Lines on their way out: the first `used` bytes. Whatever else the buffer holds saves clearing it.
@@ -46,8 +47,96 @@ pub fn Lines.push(mut l: Lines, d: [u8]) {
 
 pub fn Lines.view(l: Lines) -> [u8] { l.bytes.view_range(0, l.used) }
 
+/// Sorted lines that belong somewhere between those a sink takes, but come after them where they tie.
+/// There are few.
+priv struct Late {
+    text: Lines
+    /// Where each line ends, past its delimiter, and its normal key.
+    ends: Vec<u64>
+    keys: Vec<std.bytes.Bytes>
+    next: u64
+    scratch: bsort.key.Scratch
+    line: std.bytes.Bytes
+    key: std.bytes.Bytes
+}
+
+/// Has the sink put the lines of `text` where they belong.
+pub fn Sink.expect(mut s: Sink, p: bsort.key.Plan, move text: Lines) needs { bsort.locale.C } {
+    if text.used == 0 { return }
+    let l = Late { text, ends: [], keys: [], next: 0, scratch: bsort.key.Scratch.new(), line: std.bytes.Bytes.new(), key: std.bytes.Bytes.new() }
+    let from: u64 = 0
+    while from < l.text.used {
+        let to = std.bytes.find_byte(l.text.view(), from, l.text.used, p.delim)
+        let key = std.bytes.Bytes.new()
+        bsort.key.encode_all(p, l.text.bytes.view_of(), from, to, mut l.scratch, mut key)
+        l.keys.push(key)
+        from = to + 1
+        l.ends.push(from)
+    }
+    s.late = .Some(l)
+}
+
+/// Where the lines of `d` start that come after the next late one, and whether the one before that
+/// has the same key.
+priv fn Late.place(mut l: Late, p: bsort.key.Plan, d: [u8]) -> (u64, bool) needs { bsort.locale.C } {
+    let lo: u64 = 0
+    let hi = d.len()
+    let same = false
+    // The last line goes first, since most of what a sink takes is on one side.
+    let mid = if hi > 0 { hi - 1 } else { 0 }
+    while lo < hi {
+        let start = match std.bytes.rfind_byte(d[lo..mid], p.delim) {
+            .Some(i) => lo + i + 1
+            .None => lo
+        }
+        let end = std.bytes.find_byte(d, mid, hi, p.delim)
+        l.line.clear()
+        l.line.push_bytes(d[start..end])
+        l.line.resize(end - start + bsort.record.PAD, 0)
+        bsort.key.encode_all(p, l.line.view_of(), 0, end - start, mut l.scratch, mut l.key)
+        let c = p.order(l.key.view_of(), l.keys[l.next].view_of())
+        if c == .Greater { hi = start } else {
+            lo = end + 1
+            same = c == .Equal
+        }
+        mid = (lo + hi) / 2
+    }
+    (lo, same)
+}
+
 /// Takes whole lines that belong after everything taken before.
-pub fn Sink.take(mut s: Sink, lines: [u8]) needs { std.os.Libc } fails { std.os.Errno } {
+pub fn Sink.take(mut s: Sink, p: bsort.key.Plan, lines: [u8]) needs { std.os.Libc, bsort.locale.C } fails { std.os.Errno } {
+    let from: u64 = 0
+    while s.late.take() is .Some(l) {
+        let (n, same) = l.place(p, lines[from..])
+        let drop = same && p.unique
+        s.put(lines[from..from + n])?
+        from += n
+        // It may belong between lines yet to come.
+        let wait = from == lines.len() && !drop
+        if !wait {
+            if !drop { s.put(l.current())? }
+            l.next += 1
+        }
+        if l.next < l.ends.len() { s.late = .Some(l) }
+        if wait { return }
+    }
+    s.put(lines[from..])?
+}
+
+/// Gives out what is left when there is nothing more to take.
+pub fn Sink.finish(mut s: Sink) needs { std.os.Libc } fails { std.os.Errno } {
+    while s.late.take() is .Some(l) {
+        s.put(l.current())?
+        l.next += 1
+        if l.next < l.ends.len() { s.late = .Some(l) }
+    }
+}
+
+priv fn Late.current(l: Late) -> [u8] { l.text.view()[if l.next == 0 { 0 } else { l.ends[l.next - 1] }..l.ends[l.next]] }
+
+priv fn Sink.put(mut s: Sink, lines: [u8]) needs { std.os.Libc } fails { std.os.Errno } {
+    if lines.is_empty() { return }
     match s.to {
         .File => std.os.write_raw_all(s.raw, lines)?
         .Memory => s.memory.push(lines)

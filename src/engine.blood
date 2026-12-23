@@ -72,7 +72,7 @@ priv fn sort_few(p: bsort.key.Plan, d: [u8], n: u64, move out: bsort.sink.Sink) 
         let loc = k.recs[if p.backwards { count - 1 - i } else { i }].loc
         if loc != bsort.record.DROPPED { buf.push(d[bsort.record.start_of(loc)..bsort.record.end_of(d, p.delim, loc) + 1]) }
     }
-    out.take(buf.view())?
+    out.take(p, buf.view())?
     out
 }
 
@@ -365,7 +365,7 @@ priv fn emit(p: bsort.key.Plan, al: bsort.collate.Alphabet, d: [u8], rounds: Vec
         for i in 0..tasks {
             buf.used = 0
             fill(p, al, d, rounds, pieces.view_of()[starts[i]..starts[i + 1]], mut k, mut buf)
-            out.take(buf.view())?
+            out.take(p, buf.view())?
         }
         return out
     }
@@ -382,6 +382,6 @@ priv fn work(p: bsort.key.Plan, al: bsort.collate.Alphabet, d: [u8], rounds: Vec
     while q.next_task() is .Some(i) {
         let buf = q.spare()
         fill(p, al, d, rounds, pieces.view_of()[starts[i]..starts[i + 1]], mut k, mut buf)
-        if q.finish(i, move buf) { q.write_ready()? }
+        if q.finish(i, move buf) { q.write_ready(p)? }
     }
 }

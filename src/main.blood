@@ -13,7 +13,7 @@ priv fn arguments() -> Vec<std.bytes.Bytes> needs { std.sys.Env } {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.SystemEnv, std.sys.SystemProcess, std.sys.ProcSys, std.os.Libc, std.tasks.PoolTasks, bsort.locale.C, bsort.memory.Pages, bsort.memory.Last, bsort.collate.Raw, bsort.posix.Calls } {
+    provide { std.sys.SystemEnv, std.sys.SystemProcess, std.sys.ProcSys, std.os.Libc, std.tasks.PoolTasks, bsort.locale.C, bsort.memory.Pages, bsort.memory.Machine, bsort.collate.Raw, std.Unsafe } {
         let program = std.sys.Env.arg0_bytes() ?? std.bytes.Bytes.new()
         let code = match try { run(program)? } {
             .Ok(code) => code
@@ -23,13 +23,13 @@ pub fn main() -> u8 {
             }
         }
         // Nothing is left to write, and the system takes memory back faster than it can be freed.
-        bsort.memory.Last._exit(code.to_i32())
+        std.sys.ProcSys._exit(code.to_i32())
         code
     }
 }
 
 /// Runs the command line and returns the exit code.
-priv fn run(program: std.bytes.Bytes) -> u8 needs { std.os.Libc, std.tasks.Tasks, std.sys.Env, std.sys.Process, std.sys.ProcSys, bsort.locale.C, bsort.memory.Pages, bsort.collate.Raw, bsort.posix.Calls } fails { bsort.fault.Fault } {
+priv fn run(program: std.bytes.Bytes) -> u8 needs { std.os.Libc, std.tasks.Tasks, std.sys.Env, std.sys.Process, std.sys.ProcSys, bsort.locale.C, bsort.memory.Pages, bsort.collate.Raw, std.Unsafe, bsort.memory.Machine } fails { bsort.fault.Fault } {
     let locale = bsort.locale.Locale.from_env()
     match bsort.cli.read(program, arguments(), move locale)? {
         .Help => show(bsort.help.text(bsort.fault.text_of(program.view_of())))?
@@ -43,7 +43,7 @@ priv fn show(text: str) -> u8 needs { std.os.Libc } fails { bsort.fault.Fault } 
     0
 }
 
-priv fn sort(move o: bsort.cli.Options, program: std.bytes.Bytes) -> u8 needs { std.os.Libc, std.tasks.Tasks, std.sys.Process, std.sys.ProcSys, bsort.locale.C, bsort.memory.Pages, bsort.collate.Raw, bsort.posix.Calls } fails { bsort.fault.Fault } {
+priv fn sort(move o: bsort.cli.Options, program: std.bytes.Bytes) -> u8 needs { std.os.Libc, std.tasks.Tasks, std.sys.Process, std.sys.ProcSys, bsort.locale.C, bsort.memory.Pages, bsort.collate.Raw, std.Unsafe, bsort.memory.Machine } fails { bsort.fault.Fault } {
     // Asking the task pool instead would start it.
     let workers = std.num.min(o.workers ?? std.u64.MAX, std.os.cpu_count())
     let utf8 = o.plan.locale.utf8
@@ -68,7 +68,7 @@ priv fn sort(move o: bsort.cli.Options, program: std.bytes.Bytes) -> u8 needs { 
     }
     for f in o.files {
         if std.bytes.eq(f.view_of(), "-") { continue }
-        if try { bsort.posix.can_read(f.view_of())? } is .Err(e) {
+        if try { bsort.input.can_read(f.view_of())? } is .Err(e) {
             return fail bsort.fault.Fault.io("cannot read", bsort.fault.name(f.view_of(), utf8), e)
         }
     }
@@ -103,6 +103,8 @@ priv fn sort(move o: bsort.cli.Options, program: std.bytes.Bytes) -> u8 needs { 
 
 /// The buffer that input of unknown size starts with.
 const FIRST_READ: u64 = 1 << 20
+/// The same for what is left of a file that was mapped.
+const FIRST_REST: u64 = 1 << 12
 
 /// Input up to this size fits in memory for sure.
 const SMALL: u64 = 1 << 20
@@ -142,7 +144,7 @@ priv fn empty(o: bsort.cli.Options, output: i32) needs { std.os.Libc } fails { b
 }
 
 /// Sorts or merges all inputs into `out`, which ends in the file `output` if that isn't negative.
-priv fn sort_all(mut o: bsort.cli.Options, budget: u64, workers: u64, move out: bsort.sink.Sink, output: i32) -> bsort.sink.Sink needs { std.os.Libc, std.tasks.Tasks, std.sys.Process, std.sys.ProcSys, bsort.locale.C, bsort.memory.Pages, bsort.collate.Raw } fails { bsort.fault.Fault } {
+priv fn sort_all(mut o: bsort.cli.Options, budget: u64, workers: u64, move out: bsort.sink.Sink, output: i32) -> bsort.sink.Sink needs { std.os.Libc, std.tasks.Tasks, std.sys.Process, std.sys.ProcSys, bsort.locale.C, bsort.memory.Pages, bsort.collate.Raw, std.Unsafe } fails { bsort.fault.Fault } {
     if o.merge { return merge_all(o, budget, workers, move out, output)? }
     let delim = o.plan.delim
     let utf8 = o.plan.locale.utf8
@@ -154,9 +156,27 @@ priv fn sort_all(mut o: bsort.cli.Options, budget: u64, workers: u64, move out: 
     for f in o.files {
         if std.bytes.eq(f.view_of(), "-") && try { bsort.input.look(0)? } is .Err(e) { return fail bsort.fault.Fault.io("stat failed", "-", e) }
     }
-    let size = r.size() ?? FIRST_READ
-    let b = bsort.input.Batch.new(std.num.min(size, budget) + bsort.record.PAD)
     let store = bsort.store.Store.new(o.temp_dirs, o.compress, budget, delim, utf8)
+    let b = bsort.input.Batch.new(FIRST_REST)
+    let mapped = false
+    while r.map(budget)? is .Some(piece) {
+        defer piece.close()
+        mapped = true
+        o.plan.locale.prepare(.None)
+        if piece.last { r.fill(mut b, budget)? }
+        if b.done && store.runs.is_empty() {
+            empty(o, output)?
+            let rest = try { bsort.engine.sort(o.plan, b.view(), b.used, b.lines, 1, bsort.sink.Sink.memory(bsort.sink.Lines.new()))? }
+            if move rest is .Ok(s) { out.expect(o.plan, s.memory) }
+            match try { sort_piece(o.plan, piece, workers, move out)? } {
+                .Ok(s) => return s
+                .Err(e) => return fail write_failed(o, e, piece.used + b.used)
+            }
+        }
+        store.begin()?
+        store = finish_run(o, budget, try { bsort.engine.sort(o.plan, piece.view(), piece.used, piece.lines, workers, bsort.sink.Sink.run(move store))? }, piece.lines)?
+    }
+    if !mapped { b = bsort.input.Batch.new(std.num.min(r.size() ?? FIRST_READ, budget) + bsort.record.PAD) }
     loop {
         r.fill(mut b, budget)?
         o.plan.locale.prepare(if b.done && store.runs.is_empty() { .Some(b.view()[0..b.used]) } else { .None })
@@ -178,6 +198,13 @@ priv fn sort_all(mut o: bsort.cli.Options, budget: u64, workers: u64, move out: 
     b.release()
     empty(o, output)?
     merge_store(o, move store, budget, workers, move out)?
+}
+
+/// Sorts all of a piece, and what `out` expects to come with it.
+priv fn sort_piece(p: bsort.key.Plan, piece: bsort.input.Piece, workers: u64, move out: bsort.sink.Sink) -> bsort.sink.Sink needs { std.os.Libc, std.tasks.Tasks, bsort.locale.C, bsort.memory.Pages } fails { std.os.Errno } {
+    let done = bsort.engine.sort(p, piece.view(), piece.used, piece.lines, workers, move out)?
+    done.finish()?
+    done
 }
 
 /// Takes the store back from the sink that filled its last run.
