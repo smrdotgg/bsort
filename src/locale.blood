@@ -91,7 +91,7 @@ pub fn Locale.c() -> Locale {
         utf8: false,
         missing: false,
         classes: c,
-        punct: bsort.number.Punct { point: '.', group: 256, skip: 256 },
+        punct: bsort.number.Punct { point: '.', group: 256 },
         wide_group: false,
         months,
     }
@@ -121,16 +121,6 @@ priv fn single_byte(s: Option<std.ffi.CStr>, otherwise: u64) -> u64 needs { bsor
     if t.len() == 1 { t.byte(0).to_u64() } else { otherwise }
 }
 
-/// Which byte GNU `sort` passes over between digits when it compares numbers in a locale that has
-/// `group` there, or 256 for nothing.
-///
-/// It keeps `group` as a `char`, and for nothing the number after the largest `char`. Where those
-/// are signed, as on x64 and any Mac, that is the byte 128, and real separators from there on are
-/// negative and match no byte.
-priv fn skipped(group: u64) -> u64 {
-    if group < 128 || (std.os.linux() && std.os.host_arch_raw() is .Some(.Aarch64)) { group } else if group > 255 { 128 } else { 256 }
-}
-
 /// Whether strings in this locale order by their bytes. UTF-8 bytes order like code points, which
 /// is all `C.UTF-8` asks for.
 priv fn is_bytewise(name: str) -> bool {
@@ -142,7 +132,6 @@ pub fn Locale.from_env() -> Locale needs { C, bsort.collate.Raw } {
     let n = codes()
     let known = C.setlocale(n.all, .Some(c"")).is_some()
     let loc = Locale.c()
-    loc.punct.skip = skipped(256)
     if !known {
         loc.missing = true
         return loc
@@ -162,7 +151,6 @@ pub fn Locale.from_env() -> Locale needs { C, bsort.collate.Raw } {
     loc.punct.point = single_byte(C.nl_langinfo(n.radix), '.')
     let group = C.nl_langinfo(n.thousands)
     loc.punct.group = single_byte(group, 256)
-    loc.punct.skip = skipped(loc.punct.group)
     loc.wide_group = group is .Some(g) && g.len() > 1
     let collate = text_of(C.setlocale(n.collate, .None), "C")
     loc.collates = !is_bytewise(collate)
@@ -218,6 +206,55 @@ pub fn push_segment(text: [u8], len: u64, mut out: std.bytes.Bytes) needs { C } 
         let _ = C.strxfrm(mut out.slice_mut(at, at + need + 1), text, std.ffi.CSize.from_u64(need + 1))
     }
     out.truncate(at + need)
+    if std.os.macos() && need == len && std.bytes.eq(out.view_range(at, at + len), text[0..len]) { rescue(text, len, at, mut out) }
+}
+
+/// Makes a key for text that `strxfrm` on macOS fails on, and puts it in `out` from `at`.
+///
+/// Some letters, `Å` in most locales, break the last level of a key. `strcoll` hardly ever gets that
+/// far, but `strxfrm` gives up and copies the text over the start of the levels it already wrote.
+/// With enough letters before the text, that hits only what those add. The last level stays cut off.
+/// If things aren't where they should be, `out` keeps the text.
+priv fn rescue(text: [u8], len: u64, at: u64, mut out: std.bytes.Bytes) needs { C } {
+    let pads = len + 2
+    let padded = std.bytes.Bytes.with_capacity(pads + len + 1)
+    for _ in 0..pads { padded.push_byte('b') }
+    padded.push_bytes(text[0..len])
+    padded.push_byte(0)
+    let one: [u8; 2] = ['b', 0]
+    let pad = std.bytes.Bytes.new()
+    pad.resize(64, 0)
+    let pad_len = C.strxfrm(mut pad.slice_mut(0, 64), one, std.ffi.CSize.from_u64(64)).to_u64()
+    if pad_len < 2 || pad_len >= 64 { return }
+    let room = padded.len() * 16 + 64
+    let key = std.bytes.Bytes.new()
+    key.resize(room, 0)
+    let copied = C.strxfrm(mut key.slice_mut(0, room), padded.view_of(), std.ffi.CSize.from_u64(room)).to_u64()
+    let made = std.bytes.Bytes.new()
+    // Where a level starts in the key, and in that of a single letter.
+    let i: u64 = 0
+    let from: u64 = 0
+    loop {
+        let to = std.bytes.find_byte(pad.view_of(), from, pad_len, '.')
+        let width = to - from
+        let start = i + pads * width
+        if start >= room || start <= copied { return }
+        for j in std.num.max(i, copied + 1)..start {
+            // The failure can come before the last level does.
+            if key.byte(j) == 0 && to == pad_len { break }
+            if key.byte(j) != pad.byte(from + (j - i) % width) { return }
+        }
+        let end = start
+        while end < room && key.byte(end) != 0 && key.byte(end) != '.' { end += 1 }
+        made.push_bytes(key.view_range(start, end))
+        if to == pad_len { break }
+        if end == room || key.byte(end) == 0 { return }
+        made.push_byte('.')
+        i = end + 1
+        from = to + 1
+    }
+    out.truncate(at)
+    out.push_bytes(made.view_of())
 }
 
 /// Whether `strxfrm` has anything to say about a character, given with a NUL after it.

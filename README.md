@@ -88,6 +88,7 @@ Every push is tested on Linux x64, Linux arm64 and macOS:
 What differs:
 
 - `--version` says `bsort 0.1.0 (compatible with GNU coreutils 9.4)`, and messages are in English whatever the locale.
+- GNU sort 9.1 to 9.4 on x64 misread some bytes above 127 between digits as thousands separators, or not as such. bsort does what GNU sort does since 9.5, which fixed it.
 - When a program given to `--compress-program` fails, bsort says so. GNU sort can stop without a word.
 - On macOS, texts that differ only in tabs at the end can come out in another order when they also have accents or letters like `ß`. The C library puts some of those in circles, so there isn't always a right order to match. GNU sort also gives up there on text that isn't valid UTF-8, which bsort sorts.
 

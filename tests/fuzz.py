@@ -3,9 +3,12 @@
 
 usage: tests/fuzz.py BSORT [--seed N] [--seconds S] [--only TEXT] [--gnu SORT]
 """
-import argparse, os, random, re, shlex, subprocess, sys, tempfile, time
+import argparse, os, platform, random, re, shlex, subprocess, sys, tempfile, time
 
 LOCALES = ["C", "C", "C", "en_US.UTF-8", "C.UTF-8"]
+# What GNU sort 9.1 to 9.4 gets wrong between digits where `char` is signed, as on x64: a no-break
+# space in Latin-1, and the byte it mistakes for a separator where there is none.
+ODD_BYTES = "\udca0\udc80"
 KINDS = ["", "", "n", "g", "h", "M", "V", "R"]
 SEPARATORS = [",", ":", "\t", " ", "x", "0", "\\0", "."]
 
@@ -18,8 +21,7 @@ def number(r):
     if kind == 2: digits = "." + digits
     if kind == 3: digits += r.choice(["e", "E"]) + r.choice(["", "+", "-"]) + str(r.randrange(400))
     if kind == 4: digits += r.choice("kKMGTPEZYRQmgi") + r.choice(["", "", "i", "B"])
-    # The last two are bytes: a no-break space in Latin-1, and what GNU sort can mistake for a separator.
-    if kind == 5: digits = f"{int(digits[:12]):,}".replace(",", r.choice([",", ",", ",", ".", " ", "\udca0", "\udc80"])) + r.choice(["", "", "K", "M"])
+    if kind == 5: digits = f"{int(digits[:12]):,}".replace(",", r.choice([",", ",", ",", ".", " ", *ODD_BYTES])) + r.choice(["", "", "K", "M"])
     if kind == 6: digits = r.choice(["0x", "0X"]) + "".join(r.choice("0123456789abcF.p") for _ in range(6))
     return r.choice(["", "", "", "-", "+", " ", "  -", "\t"]) + digits
 
@@ -36,7 +38,7 @@ def word(r):
     if pick == 1: return version(r)
     if pick == 2: return r.choice(["jan", "FEB", " Mar", "apr", "MAY", "Jun", "july", "AUGUST", "sep", "oct", "nov", "Dec", "Janx", "ja"])
     if pick == 3: return r.choice(["nan", "NaN(1)", "-nan", "inf", "-inf", "infinity", "INF", "-0", "0", "-", "+", ".", "", "00", "-00.0"])
-    if pick == 4: return r.choice(["é", "É", "e", "E", "ß", "ss", "ñ", "日本", "ä", "Z", "\u2019", "co-op", "coop", "co op"])
+    if pick == 4: return r.choice(["é", "É", "e", "E", "Å", "å", "ß", "ss", "ñ", "日本", "ä", "Z", "\u2019", "co-op", "coop", "co op"])
     if pick == 5: return "".join(chr(r.randrange(1, 127)) for _ in range(r.randrange(5))).replace("\n", "")
     if pick == 6: return "\0" * r.randrange(3) + r.choice(["", "a", "\1", "\1\2"])
     letters = r.choice(["ab", "aB", "abc", "aAbB _-", "01", "a"])
@@ -54,7 +56,7 @@ def text(r, sep, end):
     out = end.join(lines)
     if lines and r.random() < 0.8: out += end
     data = out.encode("utf-8", "surrogateescape")
-    if r.random() < 0.05: data = bytes(r.randrange(256) for _ in range(r.randrange(300)))
+    if r.random() < 0.05: data = bytes(r.choice(BYTES) for _ in range(r.randrange(300)))
     return data
 
 
@@ -123,9 +125,11 @@ def main():
     a.add_argument("--stop", type=int, default=5)
     o = a.parse_args()
     exe = os.path.abspath(o.bsort)
-    global NAME
+    global NAME, NEWER, ODD_BYTES, BYTES
     version = subprocess.run([o.gnu, "--version"], capture_output=True, text=True).stdout.split("\n")[0].split()[-1]
     NEWER = tuple(map(int, version.split("."))) > (9, 4)
+    if not NEWER and platform.machine() == "x86_64": ODD_BYTES = ""
+    BYTES = bytes(x for x in range(256) if ODD_BYTES or x not in (0x80, 0xA0))
     NAME = os.path.basename(o.gnu)
     box = tempfile.mkdtemp(prefix="bsort-fuzz-")
     os.chdir(box)

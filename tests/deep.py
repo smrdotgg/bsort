@@ -5,7 +5,7 @@ usage: tests/deep.py BSORT [--gnu SORT] [--seconds N] [--seed N] [--lines N]
 """
 import argparse, os, random, re, shlex, shutil, subprocess, sys, tempfile, time
 
-WORDS = ["the", "The", "THE", "of", "a", "A", "und", "über", "Über", "naïve", "naive", "co-op", "coop", "Coop", "straße", "strasse",
+WORDS = ["the", "The", "THE", "of", "a", "A", "und", "über", "Über", "naïve", "naive", "Åre", "åre", "Are", "co-op", "coop", "Coop", "straße", "strasse",
          "L·l", "Ll", "日本", "日本語", "жук", "Жук", "x" * 30, "x" * 30 + "y", "x" * 30 + "Y", "X" * 30, '"the', "(the)", "the ",
          "international", "internationally", "International", ""]
 KEYS = [["-k1,1", "-k2,2nr"], ["-k1,1r", "-k3,3n"], ["-k2,2n", "-k1,1"], ["-k2,2h", "-k3,3"], ["-k1,1V", "-k2,2"], ["-k1,1f", "-k2,2r"],
