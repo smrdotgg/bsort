@@ -125,8 +125,8 @@ def main():
         args, sep, delim = command(r, "salt")
         env = {"LC_ALL": r.choice(LOCALES), "PATH": os.environ["PATH"]}
         data = text(r, sep, delim)
-        # macOS has no consistent order for characters its locales don't know. See src/locale.blood.
-        tame = lambda d: re.sub("[日本\u2019\u0001-\u0008\u000e-\u001f\u007f]", "", d.decode("utf-8", "ignore")).encode() if sys.platform == "darwin" and "US" in env["LC_ALL"] else d
+        # On macOS, GNU sort can't compare text that isn't valid.
+        tame = lambda d: d.decode("utf-8", "ignore").encode() if sys.platform == "darwin" and "US" in env["LC_ALL"] else d
         data = tame(data)
         files = []
         for i in range(r.choice([0, 0, 0, 1, 2, 3])):
@@ -151,7 +151,7 @@ def main():
         except subprocess.TimeoutExpired:
             want, got = None, "timeout"
         # On macOS, GNU sort gives up on text that isn't valid in the locale. There is nothing to match.
-        if want and b"string comparison failed" in want[2]: continue
+        if want and re.search(rb"string (comparison|transformation) failed", want[2]): continue
         # Newer versions leave out a word.
         if want: want, got = [(*x[:2], x[2].replace(b": note numbers", b": numbers")) if NEWER else x for x in (want, got)]
         if want != got:

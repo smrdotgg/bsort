@@ -167,7 +167,7 @@ pub fn Locale.from_env() -> Locale needs { C, bsort.collate.Raw } {
 }
 
 /// Appends the collation key of `text`, which holds no NUL but is followed by one.
-priv fn push_segment(text: [u8], len: u64, mut out: std.bytes.Bytes) needs { C } {
+pub fn push_segment(text: [u8], len: u64, mut out: std.bytes.Bytes) needs { C } {
     let at = out.len()
     let room = len * 5 + 64
     out.resize(at + room, 0)
@@ -185,58 +185,45 @@ priv fn has_weight(text: [u8]) -> bool needs { C } {
     C.strxfrm(mut none, text, std.ffi.CSize.from_u64(0)).to_u64() != 0
 }
 
-/// Where the first character without a weight is, or the end.
-priv fn Locale.first_gap(l: Locale, d: [u8]) -> u64 needs { C } {
-    let i: u64 = 0
-    while i < d.len() {
-        if d[i] < 0x80 || !l.utf8 {
-            if !l.weighty[d[i].to_u64()] { return i }
-            i += 1
-            continue
-        }
-        let n = match try { std.bytes.decode_utf8_at(d, i)? } {
-            .Ok(x) => x.len
-            .Err(_) => return i
-        }
-        let one: [u8; 5] = [0; 5]
-        for j in 0..n { one[j] = d[i + j] }
-        if !has_weight(one) { return i }
-        i += n
-    }
-    i
-}
-
 /// Appends bytes that order `text` the way `strcoll` does even where `strxfrm` has gaps.
 ///
-/// macOS compares two texts by code point once it meets a character without a weight, and never
-/// calls different texts equal. No order can agree with that everywhere, since it goes around in
-/// circles. This one does wherever the texts are the same up to that character: it puts the
-/// character after all others and goes on by code point.
+/// macOS leaves characters without weights, which is most scripts but Latin, for last. When all
+/// levels tie, it compares just those, by code point.
 pub fn Locale.push_order(l: Locale, text: [u8], mut scratch: std.bytes.Bytes, mut out: std.bytes.Bytes) needs { C } {
     if !l.gappy { return push_key(text, mut scratch, mut out) }
     let n = text.len()
     let from: u64 = 0
     loop {
         let to = std.bytes.find_byte(text, from, n, 0)
-        let gap = from + l.first_gap(text[from..to])
-        if gap > from {
-            let at = out.len()
-            scratch.clear()
-            scratch.push_bytes(text[from..gap])
-            scratch.push_byte(0)
-            push_segment(scratch.view_of(), gap - from, mut out)
-            // Levels are separated by dots. Only the first one matters if more text follows.
-            if gap < to { out.truncate(std.bytes.find_byte(out.view_of(), at, out.len(), '.')) }
-        }
-        if gap < to {
-            out.push_byte(0xFF)
-            out.push_bytes(text[gap..to])
-        }
+        scratch.clear()
+        scratch.push_bytes(text[from..to])
+        scratch.push_byte(0)
+        if to > from { push_segment(scratch.view_of(), to - from, mut out) }
         out.push_byte(1)
-        out.push_bytes(text[from..to])
+        l.push_weightless(text[from..to], mut out)
         if to == n { break }
         out.push_byte(0)
         from = to + 1
+    }
+}
+
+/// Appends the characters of `d` that have no weight.
+priv fn Locale.push_weightless(l: Locale, d: [u8], mut out: std.bytes.Bytes) needs { C } {
+    let i: u64 = 0
+    while i < d.len() {
+        if d[i] < 0x80 || !l.utf8 {
+            if !l.weighty[d[i].to_u64()] { out.push_byte(d[i]) }
+            i += 1
+            continue
+        }
+        let n = match try { std.bytes.decode_utf8_at(d, i)? } {
+            .Ok(x) => x.len
+            .Err(_) => 1
+        }
+        let one: [u8; 5] = [0; 5]
+        for j in 0..n { one[j] = d[i + j] }
+        if !has_weight(one) { out.push_bytes(d[i..i + n]) }
+        i += n
     }
 }
 

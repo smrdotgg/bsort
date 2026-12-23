@@ -1,0 +1,134 @@
+/// Codes for macOS, which keeps its collation tables to itself.
+///
+/// Its `strxfrm` writes the first level of a key as two bytes or so per character, all of the same
+/// width, and then a dot. In most locales the first level of a text is that of its characters one
+/// after another, so ASCII needs no calls at all. Texts with other characters get their weights
+/// from a call on the whole text.
+namespace bsort.collate
+
+/// What ends a level.
+const DOT: u8 = '.'
+/// Sampled lines to look for other characters in.
+const LOOKS: u64 = 512
+
+/// Codes that suit the sampled lines of `d`.
+pub fn Alphabet.of_macos(l: bsort.locale.Locale, d: [u8], delim: u8, sample: Vec<u64>) -> Alphabet needs { bsort.locale.C } {
+    let a = Alphabet.none()
+    let copy = std.bytes.Bytes.new()
+    let key = std.bytes.Bytes.new()
+    // First-level weights by character.
+    let first: Vec<u64> = [0]
+    for c in 1..128u64 {
+        let one: [u8; 1] = [c.to_u8()]
+        let n = level_one(one, mut copy, mut key)
+        if n == key.len() && n > 0 { return Alphabet.none() }
+        if n > 0 && a.width == 0 { a.width = n }
+        if n > 8 || (n > 0 && n != a.width) { return Alphabet.none() }
+        first.push(weight_in(key.view_of(), 0, n))
+    }
+    if a.width == 0 || !adds_up(first, a.width) { return Alphabet.none() }
+    let known: Vec<u64> = []
+    for x in first { if x != 0 { known.push(x) } }
+    known.sort_u64()
+    known.dedup()
+    if known.len() > MAX_CODES { return Alphabet.none() }
+    let seen: Vec<u64> = []
+    let looks: u64 = 0
+    for loc in sample {
+        let text = d[bsort.record.start_of(loc)..bsort.record.end_of(d, delim, loc)]
+        if looks == LOOKS { break }
+        if std.bytes.is_ascii(text) { continue }
+        looks += 1
+        let n = level_one(text, mut copy, mut key)
+        let at: u64 = 0
+        while at < std.num.min(n, LOOK * a.width) {
+            seen.push(weight_in(key.view_of(), at, a.width))
+            at += a.width
+        }
+    }
+    let ascii = known.len()
+    for x in by_count(mut seen) {
+        if known.len() == MAX_CODES { break }
+        if code_in(known[0..ascii], x) & 1 == 1 { known.push(x) }
+    }
+    known.sort_u64()
+    a.known = known
+    for c in 1..128u64 { a.bytes[c] = if first[c] == 0 { 0 } else { code_in(a.known, first[c]) } }
+    a.on = true
+    a
+}
+
+/// Puts the key of `text` up to its first NUL in `key`, and returns how long the first level is.
+/// Without any dot, that is all of it.
+priv fn level_one(text: [u8], mut copy: std.bytes.Bytes, mut key: std.bytes.Bytes) -> u64 needs { bsort.locale.C } {
+    let n = std.bytes.find_byte(text, 0, text.len(), 0)
+    copy.clear()
+    copy.push_bytes(text[0..n])
+    copy.push_byte(0)
+    key.clear()
+    bsort.locale.push_segment(copy.view_of(), n, mut key)
+    std.bytes.find_byte(key.view_of(), 0, key.len(), DOT)
+}
+
+/// `n` bytes of a key in eight, big end first.
+@inline @overflow(wrap)
+priv fn weight_in(key: [u8], at: u64, n: u64) -> u64 {
+    let x: u64 = 0
+    for i in 0..n { x |= key[at + i].to_u64() << (56 - 8 * i) }
+    x
+}
+
+/// Whether the first level of ASCII text is those of its characters, one after another. Languages
+/// where letters like "ch" sort as one fail this. Every pair of characters is in the text it tries.
+priv fn adds_up(first: Vec<u64>, width: u64) -> bool needs { bsort.locale.C } {
+    let text = std.bytes.Bytes.new()
+    for i in 1..128u64 {
+        text.push_byte(i.to_u8())
+        for j in i + 1..128 {
+            text.push_byte(i.to_u8())
+            text.push_byte(j.to_u8())
+        }
+    }
+    let copy = std.bytes.Bytes.new()
+    let key = std.bytes.Bytes.new()
+    let n = level_one(text.view_of(), mut copy, mut key)
+    let at: u64 = 0
+    for c in text.view_of() {
+        let x = first[c.to_u64()]
+        if x == 0 { continue }
+        if at + width > n || weight_in(key.view_of(), at, width) != x { return false }
+        at += width
+    }
+    at == n
+}
+
+/// Appends codes of the text `d[from..to]`: `most` of them, after `skip` others.
+priv fn push_macos(a: Alphabet, d: [u8], from: u64, to: u64, skip: u64, most: u64, mut out: Vec<u8>) needs { bsort.locale.C } {
+    let end = std.bytes.find_byte(d, from, to, 0)
+    let left = skip
+    let room = most
+    if std.bytes.is_ascii(d[from..end]) {
+        for c in d[from..end] {
+            let code = a.bytes[c.to_u64()]
+            if code == 0 { continue }
+            if left > 0 { left -= 1 } else if room > 0 {
+                out.push(code)
+                room -= 1
+            } else { return }
+        }
+        return
+    }
+    let copy = std.bytes.Bytes.new()
+    let key = std.bytes.Bytes.new()
+    let n = level_one(d[from..end], mut copy, mut key)
+    let at: u64 = 0
+    while at + a.width <= n && room > 0 {
+        let code = code_in(a.known, weight_in(key.view_of(), at, a.width))
+        if left > 0 { left -= 1 } else {
+            out.push(code)
+            room -= 1
+        }
+        if code & 1 == 1 { return }
+        at += a.width
+    }
+}

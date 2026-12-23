@@ -22,9 +22,11 @@ pub struct Alphabet {
     wide: Vec<u8>
     /// The weights that have a code, in order.
     known: Vec<u64>
+    /// Bytes per weight in macOS keys, or zero with glibc's tables.
+    width: u64
 }
 
-pub fn Alphabet.none() -> Alphabet { Alphabet { on: false, bytes: [CLOSER; 256], wide: [], known: [] } }
+pub fn Alphabet.none() -> Alphabet { Alphabet { on: false, bytes: [CLOSER; 256], wide: [], known: [], width: 0 } }
 
 /// Whether eight equal codes leave nothing to compare on the first level, or nothing codes can.
 @inline(always)
@@ -82,7 +84,7 @@ pub fn Alphabet.of(t: Tables, utf8: bool, d: [u8], delim: u8, sample: Vec<u64>) 
         if code_in(known[0..ascii], x) & 1 == 1 { known.push(x) }
     }
     known.sort_u64()
-    let a = Alphabet { on: true, bytes: [CLOSER; 256], wide: [], known }
+    let a = Alphabet { on: true, bytes: [CLOSER; 256], wide: [], known, width: 0 }
     for c in 1..128u64 { if t.simple[c] { a.bytes[c] = a.code_of(t, t.alone(c.to_u8())) } }
     if utf8 && pairs > sample.len() / 8 { a.widen(t) }
     a
@@ -114,6 +116,11 @@ priv fn Tables.survey(t: Tables, d: [u8], delim: u8, sample: Vec<u64>) -> (Vec<u
             while w < stop { seen.push(next_weight(t.weights.view_of(), mut w, stop)) }
         }
     }
+    (by_count(mut seen), pairs)
+}
+
+/// The different numbers in a list, most common first.
+priv fn by_count(mut seen: Vec<u64>) -> Vec<u64> {
     seen.sort_u64()
     let counts: Vec<(u64, u64)> = []
     for x in seen {
@@ -123,7 +130,7 @@ priv fn Tables.survey(t: Tables, d: [u8], delim: u8, sample: Vec<u64>) -> (Vec<u
     counts.sort_by { a, b => if a.0 > b.0 { .Less } else if a.0 < b.0 { .Greater } else { .Equal } }
     let out: Vec<u64> = []
     for c in counts { out.push(c.1) }
-    (out, pairs)
+    out
 }
 
 /// The code of a weight, given the weights that have one.
@@ -234,7 +241,14 @@ priv fn Alphabet.next(a: Alphabet, t: Tables, d: [u8], to: u64, mut c: Cursor) -
 /// Eight codes of the text `d[from..to]`, first one on top, after `skip` others. Zeros follow the
 /// last code. A NUL ends the text.
 @inline(never) @overflow(wrap)
-pub fn Alphabet.codes_after(a: Alphabet, l: bsort.locale.Locale, d: [u8], from: u64, to: u64, skip: u64) -> u64 {
+pub fn Alphabet.codes_after(a: Alphabet, l: bsort.locale.Locale, d: [u8], from: u64, to: u64, skip: u64) -> u64 needs { bsort.locale.C } {
+    if a.width > 0 {
+        let codes: Vec<u8> = []
+        push_macos(a, d, from, to, skip, 8, mut codes)
+        let out: u64 = 0
+        for i in 0..codes.len() { out |= codes[i].to_u64() << (56 - 8 * i) }
+        return out
+    }
     if l.tables is .Some(t) {
         let c = Cursor { at: from, weight: 0, stop: 0 }
         for _ in 0..skip { if a.next(t, d, to, mut c) & 1 == 1 { return 0 } }
@@ -254,7 +268,7 @@ pub fn Alphabet.codes_after(a: Alphabet, l: bsort.locale.Locale, d: [u8], from: 
 
 /// The first eight codes of the text `d[from..to]`, as in [[Alphabet.codes_after]].
 @inline @overflow(wrap)
-pub fn Alphabet.codes(a: Alphabet, l: bsort.locale.Locale, d: [u8], from: u64, to: u64) -> u64 {
+pub fn Alphabet.codes(a: Alphabet, l: bsort.locale.Locale, d: [u8], from: u64, to: u64) -> u64 needs { bsort.locale.C } {
     let out: u64 = 0
     let bits: u64 = 0
     let i = from
@@ -272,7 +286,8 @@ pub fn Alphabet.codes(a: Alphabet, l: bsort.locale.Locale, d: [u8], from: u64, t
 }
 
 /// Appends the codes of the text `d[from..to]`, `most` of them.
-pub fn Alphabet.push_codes(a: Alphabet, l: bsort.locale.Locale, d: [u8], from: u64, to: u64, most: u64, mut out: Vec<u8>) {
+pub fn Alphabet.push_codes(a: Alphabet, l: bsort.locale.Locale, d: [u8], from: u64, to: u64, most: u64, mut out: Vec<u8>) needs { bsort.locale.C } {
+    if a.width > 0 { return push_macos(a, d, from, to, 0, most, mut out) }
     if l.tables is .Some(t) {
         let c = Cursor { at: from, weight: 0, stop: 0 }
         for _ in 0..most {

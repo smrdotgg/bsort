@@ -32,7 +32,8 @@ pub fn sort(p: bsort.key.Plan, d: [u8], n: u64, lines: u64, workers: u64, move o
     let sample = bsort.level.sample_text(d, n, p.delim)
     let al = match p.locale.tables {
         .Some(t) => bsort.collate.Alphabet.of(t, p.locale.utf8, d, p.delim, sample)
-        .None => bsort.collate.Alphabet.none()
+        // It takes a while to work one out this way.
+        .None => if p.locale.gappy && n >= MIN_SHARE { bsort.collate.Alphabet.of_macos(p.locale, d, p.delim, sample) } else { bsort.collate.Alphabet.none() }
     }
     let level = bsort.level.Level.first(p, al, d, sample)
     let pools = std.tasks.run_workers(w) { i =>
