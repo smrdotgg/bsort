@@ -83,8 +83,9 @@ def make(name, scale):
     if not os.path.exists(path):
         os.makedirs(folder, exist_ok=True)
         # In a process of its own: what this one holds would count towards what it runs.
-        subprocess.run([sys.executable, __file__, "--generate", name, str(scale), path + ".part"], check=True)
-        os.rename(path + ".part", path)
+        fresh = f"{path}.{os.getpid()}"
+        subprocess.run([sys.executable, __file__, "--generate", name, str(scale), fresh], check=True)
+        os.rename(fresh, path)
     return path
 
 
