@@ -1,0 +1,392 @@
+/// Splitting lines into buckets that can sort alone.
+///
+/// A sample of lines gives a prefix that nearly every normal key shares and splitters for the
+/// eight bytes after it. Each worker then makes one pass over its share of the text: find a line,
+/// compute those eight bytes, append a record to the right bucket. Lines without the prefix are
+/// rare, and go to a bucket before or after everything else.
+namespace bsort.level
+
+const LOG_BUCKETS: u64 = 8
+const SPLITTERS: u64 = 255
+/// Buckets in key order: below the prefix, exactly the prefix, 256 by splitter, above the prefix.
+pub const LOW: u64 = 0
+pub const EXACT: u64 = 1
+const FIRST: u64 = 2
+pub const HIGH: u64 = 258
+pub const BUCKETS: u64 = 259
+
+/// Lines sampled per level.
+const SAMPLE: u64 = 4096
+
+/// How a record's key comes from its line.
+@derive(Copy, Eq)
+pub enum Head {
+    /// The line's bytes.
+    Line
+    /// The first key's own bytes, which is a prefix of its encoding in all but escapes.
+    Field
+    /// The first key's number.
+    Number
+    /// The first key's unit and most of its number.
+    Units
+    /// The encoded normal key.
+    Encoded
+}
+
+pub struct Level {
+    pub head: Head
+    /// Bytes every record but the outliers shares, skipped in its key.
+    pub prefix: Vec<u8>
+    /// Splitters as an implicit search tree, root at 1.
+    tree: [u64; 256]
+    /// The same splitters in order.
+    splitters: Vec<u64>
+}
+
+/// What still orders records whose keys are equal.
+@derive(Copy, Eq)
+pub enum Rest {
+    /// Nothing but where they came in the input.
+    Order
+    /// The lines, which share this many bytes or all of themselves.
+    Lines { shared: u64 }
+    /// The normal keys, which share this many bytes or all of themselves.
+    Keys { shared: u64 }
+}
+
+pub fn Level.rest(lv: Level, p: bsort.key.Plan, bucket: u64, key: u64) -> Rest {
+    let odd = bucket == LOW || bucket == HIGH
+    match lv.head {
+        .Line => if bucket == EXACT { .Order } else { .Lines { shared: if odd { 8 } else { lv.prefix.len() + 8 } } }
+        .Encoded => if bucket == EXACT { .Order } else { .Keys { shared: if odd { 8 } else { lv.prefix.len() + 8 } } }
+        .Number => {
+            let k = p.keys[0]
+            if p.keys.len() > 1 || !bsort.number.is_exact(if k.reverse { ~key } else { key }) { return .Keys { shared: 0 } }
+            after_only_key(p)
+        }
+        .Field => if bucket == EXACT && p.keys.len() == 1 { after_only_key(p) } else { .Keys { shared: 0 } }
+        .Units => .Keys { shared: 0 }
+    }
+}
+
+/// What orders lines whose one and only key is equal.
+priv fn after_only_key(p: bsort.key.Plan) -> Rest {
+    if !p.last_resort { .Order } else if p.has_tail() { .Lines { shared: 0 } } else { .Keys { shared: 0 } }
+}
+
+/// Whether every record in the bucket has the same key.
+pub fn Level.is_single(lv: Level, bucket: u64) -> bool {
+    if bucket < FIRST || bucket >= HIGH { return bucket == EXACT }
+    let i = bucket - FIRST
+    if i == 0 { return lv.splitters[0] == 1 }
+    let lo = lv.splitters[i - 1]
+    if lo == std.u64.MAX { return true }
+    i < SPLITTERS && lv.splitters[i] == lo + 1
+}
+
+/// How to split a bucket that is too big to sort alone.
+pub fn Level.deeper(lv: Level, p: bsort.key.Plan, bucket: u64, key: u64) -> Head {
+    if !lv.is_single(bucket) { return lv.head }
+    match lv.rest(p, bucket, key) {
+        .Lines { shared: _ } => .Line
+        _ => .Encoded
+    }
+}
+
+@inline(always) @overflow(wrap)
+priv fn classify(tree: [u64; 256], k: u64) -> u64 {
+    let i: u64 = 1
+    for _ in 0..LOG_BUCKETS { i = 2 * i + (if k >= tree[i & 255] { 1 } else { 0 }) }
+    i - 256 + FIRST
+}
+
+priv fn plant(mut tree: [u64; 256], s: Vec<u64>, node: u64, lo: u64, hi: u64) {
+    if node >= 256 { return }
+    let mid = (lo + hi) / 2
+    tree[node] = s[mid]
+    plant(mut tree, s, node * 2, lo, mid)
+    plant(mut tree, s, node * 2 + 1, mid + 1, hi)
+}
+
+/// Splitters at even quantiles of the sorted sample. A key common enough to fill a bucket gets
+/// one to itself.
+priv fn choose(sample: Vec<u64>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let n = sample.len()
+    if n > 0 {
+        for i in 1..SPLITTERS + 1 {
+            let k = sample[i * n / (SPLITTERS + 1)]
+            let len = out.len()
+            if len == 0 || out[len - 1] < k { out.push(k) } else if out[len - 1] == k && k < std.u64.MAX && (len < 2 || out[len - 2] + 1 < k || out[len - 2] < k) {
+                out.push(k + 1)
+            }
+        }
+    }
+    while out.len() < SPLITTERS { out.push(std.u64.MAX) }
+    out.truncate(SPLITTERS)
+    out
+}
+
+/// The cheapest way to get eight ordering bytes out of a line.
+pub fn head_of(p: bsort.key.Plan) -> Head {
+    if p.is_plain() { return .Line }
+    if p.keys.is_empty() { return .Encoded }
+    let k = p.keys[0]
+    match k.kind {
+        .Numeric => .Number
+        .Human => .Units
+        .Text => if k.skip == .Nothing && !k.fold && !k.reverse && !p.locale.collates { .Field } else { .Encoded }
+        _ => .Encoded
+    }
+}
+
+/// The part of the line `d[from..to]` that `head` reads its bytes from, as offsets into `d`, or
+/// into `s.key` for an encoded key.
+@inline(always)
+priv fn source(p: bsort.key.Plan, head: Head, d: [u8], from: u64, to: u64, mut s: bsort.key.Scratch, mut enc: std.bytes.Bytes) -> (u64, u64) needs { bsort.locale.C } {
+    match head {
+        .Line => (from, to)
+        .Encoded => {
+            enc.clear()
+            bsort.key.encode(p, d, from, to, mut s, mut enc)
+            if p.has_tail() { enc.push_bytes(d[from..to]) }
+            let n = enc.len()
+            enc.resize(n + bsort.record.PAD, 0)
+            (0, n)
+        }
+        _ => {
+            let k = p.keys[0]
+            let start = bsort.key.key_start(p, k, d, from, to)
+            let end = bsort.key.key_end(p, k, d, from, to)
+            (start, if end < start { start } else { end })
+        }
+    }
+}
+
+/// Eight bytes that order the number at `d[from..to]`.
+@inline @overflow(wrap)
+priv fn number_head(p: bsort.key.Plan, head: Head, d: [u8], from: u64, to: u64) -> u64 {
+    let at = bsort.key.skip_blanks(p, d, from, to)
+    let k = p.keys[0]
+    let n = bsort.number.head(d, at, to, p.locale.punct)
+    let w = if head == .Number { n } else {
+        (bsort.number.unit_byte(d, at, to, p.locale.punct, k.fold).to_u64() << 56) | (n >> 8)
+    }
+    if k.reverse { ~w } else { w }
+}
+
+/// Reads the sampled lines and decides how to split.
+pub fn Level.plan(p: bsort.key.Plan, head: Head, d: [u8], delim: u8, sample: Vec<u64>) -> Level needs { bsort.locale.C } {
+    let s = bsort.key.Scratch.new()
+    let enc = std.bytes.Bytes.new()
+    let prefix: Vec<u8> = []
+    let numeric = head == .Number || head == .Units
+    if !numeric {
+        let first = true
+        for loc in sample {
+            let (from, to) = source(p, head, d, bsort.record.start_of(loc), bsort.record.end_of(d, delim, loc), mut s, mut enc)
+            let text: [u8] = if head == .Encoded { enc.view_of()[from..to] } else { d[from..to] }
+            if first {
+                prefix.push_bytes(text)
+                first = false
+            } else {
+                let n = std.bytes.common_prefix_len(prefix, text)
+                prefix.truncate(n)
+            }
+            if prefix.is_empty() { break }
+        }
+    }
+    let keys: Vec<u64> = Vec.with_capacity(sample.len())
+    let depth = prefix.len()
+    for loc in sample {
+        let from = bsort.record.start_of(loc)
+        let to = bsort.record.end_of(d, delim, loc)
+        let (a, b) = source(p, head, d, from, to, mut s, mut enc)
+        if numeric { keys.push(number_head(p, head, d, a, b)) } else if b - a > depth {
+            keys.push(bsort.record.chunk(if head == .Encoded { enc.view_of() } else { d }, a + depth, b))
+        }
+    }
+    keys.sort_u64()
+    let splitters = choose(keys)
+    let tree: [u64; 256] = [0; 256]
+    plant(mut tree, splitters, 1, 0, SPLITTERS)
+    Level { head, prefix, tree, splitters }
+}
+
+/// Records per block of a pool.
+const BLOCK: u64 = 64
+const NO_BLOCK: u32 = std.u32.MAX
+const EMPTY: [bsort.record.Rec; 64] = [bsort.record.Rec { key: 0, loc: 0 }; 64]
+
+/// One worker's records, each bucket a chain of blocks. A bucket keeps the order records arrived.
+pub struct Pool {
+    recs: Vec<bsort.record.Rec>
+    next: Vec<u32>
+    first: [u32; 259]
+    last: [u32; 259]
+    /// Where each bucket's next record goes. A multiple of `BLOCK` means it needs a block.
+    at: [u64; 259]
+    pub count: [u64; 259]
+}
+
+pub fn Pool.new(expect: u64) -> Pool {
+    Pool {
+        recs: Vec.with_capacity(expect + BUCKETS * BLOCK),
+        next: Vec.with_capacity(expect / BLOCK + BUCKETS),
+        first: [NO_BLOCK; 259],
+        last: [NO_BLOCK; 259],
+        at: [0; 259],
+        count: [0; 259],
+    }
+}
+
+@inline(never)
+priv fn grow(mut q: Pool, b: u64) -> u64 {
+    let block = q.next.len().to_u32()
+    let at = q.recs.len()
+    q.recs.reserve(BLOCK)
+    for r in EMPTY { q.recs.push(r) }
+    q.next.push(NO_BLOCK)
+    if q.first[b] == NO_BLOCK { q.first[b] = block } else { q.next[q.last[b].to_u64()] = block }
+    q.last[b] = block
+    at
+}
+
+@inline(always) @overflow(wrap)
+priv fn put(mut q: Pool, b: u64, r: bsort.record.Rec) {
+    let at = q.at[b]
+    if at & (BLOCK - 1) == 0 { at = grow(mut q, b) }
+    q.recs[at] = r
+    q.at[b] = at + 1
+    q.count[b] += 1
+}
+
+pub fn Pool.total(q: Pool) -> u64 {
+    let n: u64 = 0
+    for c in q.count { n += c }
+    n
+}
+
+/// Appends records `from..to` of a bucket, in the order they arrived.
+pub fn Pool.gather(q: Pool, bucket: u64, from: u64, to: u64, mut out: Vec<bsort.record.Rec>) {
+    let block = q.first[bucket]
+    let at: u64 = 0
+    while at < to && block != NO_BLOCK {
+        let end = std.num.min(at + BLOCK, to)
+        if end > from {
+            let base = block.to_u64() * BLOCK
+            let lo = std.num.max(from, at) - at
+            for r in q.recs.view_of()[base + lo..base + (end - at)] { out.push(r) }
+        }
+        at += BLOCK
+        block = q.next[block.to_u64()]
+    }
+}
+
+/// What a worker needs to place lines, apart from the pool it fills.
+pub struct Placer {
+    scratch: bsort.key.Scratch
+    enc: std.bytes.Bytes
+}
+
+pub fn Placer.new() -> Placer {
+    Placer { scratch: bsort.key.Scratch.new(), enc: std.bytes.Bytes.new() }
+}
+
+/// Puts the line `d[from..to]` in its bucket.
+@inline(always) @overflow(wrap)
+pub fn Placer.place(mut w: Placer, p: bsort.key.Plan, lv: Level, d: [u8], from: u64, to: u64, mut q: Pool) needs { bsort.locale.C } {
+    let loc = bsort.record.locate(from, to)
+    if lv.head == .Number || lv.head == .Units {
+        let (a, b) = source(p, lv.head, d, from, to, mut w.scratch, mut w.enc)
+        let k = number_head(p, lv.head, d, a, b)
+        put(mut q, classify(lv.tree, k), bsort.record.Rec { key: k, loc })
+        return
+    }
+    let (a, b) = source(p, lv.head, d, from, to, mut w.scratch, mut w.enc)
+    let src: [u8] = if lv.head == .Encoded { w.enc.view_of() } else { d }
+    let depth = lv.prefix.len()
+    if b - a <= depth || (depth > 0 && !std.bytes.eq(src[a..a + depth], lv.prefix)) {
+        odd(lv, src, a, b, loc, mut q)
+        return
+    }
+    let k = bsort.record.chunk(src, a + depth, b)
+    put(mut q, classify(lv.tree, k), bsort.record.Rec { key: k, loc })
+}
+
+/// Places a line that isn't longer than the prefix or doesn't start with it.
+@inline(never)
+priv fn odd(lv: Level, src: [u8], a: u64, b: u64, loc: u64, mut q: Pool) {
+    let bucket = match std.bytes.cmp(src[a..b], lv.prefix) {
+        .Less => LOW
+        .Equal => EXACT
+        .Greater => HIGH
+    }
+    put(mut q, bucket, bsort.record.Rec { key: bsort.record.chunk(src, a, b), loc })
+}
+
+/// Places every line of `d[from..to]`, which ends with a delimiter.
+@overflow(wrap)
+pub fn Placer.place_text(mut w: Placer, p: bsort.key.Plan, lv: Level, d: [u8], from: u64, to: u64, mut q: Pool) needs { bsort.locale.C } {
+    let start = from
+    let at = from
+    while at < to {
+        let m = std.bytes.mask64(d, at, p.delim)
+        if to - at < 64 { m &= (1 << (to - at)) - 1 }
+        while m != 0 {
+            let end = at + m.trailing_zeros()
+            w.place(p, lv, d, start, end, mut q)
+            start = end + 1
+            m &= m - 1
+        }
+        at += 64
+    }
+}
+
+/// Places the lines another pool holds in one bucket.
+pub fn Placer.place_bucket(mut w: Placer, p: bsort.key.Plan, lv: Level, d: [u8], from: Pool, bucket: u64, mut q: Pool) needs { bsort.locale.C } {
+    let block = from.first[bucket]
+    let left = from.count[bucket]
+    while block != NO_BLOCK && left > 0 {
+        let base = block.to_u64() * BLOCK
+        let n = std.num.min(BLOCK, left)
+        for i in base..base + n {
+            let loc = from.recs[i].loc
+            w.place(p, lv, d, bsort.record.start_of(loc), bsort.record.end_of(d, p.delim, loc), mut q)
+        }
+        left -= n
+        block = from.next[block.to_u64()]
+    }
+}
+
+/// Locations of about [[SAMPLE]] lines spread evenly over the lines in `d[0..n]`.
+pub fn sample_text(d: [u8], n: u64, delim: u8) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity(SAMPLE + 1)
+    let step = n / SAMPLE + 1
+    let at: u64 = 0
+    while at < n {
+        // The line after a given byte, so that one long line isn't picked over and over.
+        let start = if at == 0 { 0 } else { std.bytes.find_byte(d, at - 1, n, delim) + 1 }
+        if start < n { out.push(bsort.record.locate(start, std.bytes.find_byte(d, start, n, delim))) }
+        at = std.num.max(at + step, start + 1)
+    }
+    out
+}
+
+/// Locations of about [[SAMPLE]] lines spread evenly over one bucket of several pools.
+pub fn sample_bucket(pools: Vec<Pool>, bucket: u64, total: u64) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity(SAMPLE + pools.len())
+    let step = total / SAMPLE + 1
+    let seen: Vec<bsort.record.Rec> = []
+    for q in pools {
+        let n = q.count[bucket]
+        let i: u64 = 0
+        while i < n {
+            seen.clear()
+            q.gather(bucket, i, i + 1, mut seen)
+            out.push(seen[0].loc)
+            i += step
+        }
+    }
+    out
+}

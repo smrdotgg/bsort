@@ -1,0 +1,727 @@
+/// The command line: GNU `sort`'s options, its rules for combining them, and its complaints.
+namespace bsort.cli
+
+/// The ordering letters given for one key, or for all of them.
+@derive(Copy, Eq)
+priv struct Flags {
+    blank_start: bool = false
+    blank_end: bool = false
+    dictionary: bool = false
+    printing: bool = false
+    fold: bool = false
+    general: bool = false
+    human: bool = false
+    month: bool = false
+    numeric: bool = false
+    random: bool = false
+    reverse: bool = false
+    version: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum Check { No, Report, Quiet }
+
+/// Everything the command line said.
+pub struct Options {
+    pub plan: bsort.key.Plan
+    pub files: Vec<std.bytes.Bytes>
+    pub check: Check
+    pub merge: bool
+    pub output: Option<std.bytes.Bytes>
+    /// Bytes of memory to stay near, from `-S`.
+    pub memory: Option<u64>
+    pub temp_dirs: Vec<std.bytes.Bytes>
+    pub batch: Option<u64>
+    pub workers: Option<u64>
+    pub compress: Option<std.bytes.Bytes>
+    pub debug: bool
+    /// What `--debug` has to say about the keys.
+    pub warnings: Vec<str>
+}
+
+/// What to do once the command line is read.
+pub enum Command {
+    Sort { options: Options }
+    Help
+    Version
+}
+
+priv struct Long { name: str, letter: u8, argument: Argument }
+
+@derive(Copy, Eq)
+priv enum Argument { None, Needed, Optional }
+
+// Letters that aren't options of their own.
+const BATCH: u8 = 1
+const COMPRESS: u8 = 2
+const DEBUG: u8 = 3
+const FILES0: u8 = 4
+const RANDOM_SOURCE: u8 = 5
+const SORT: u8 = 6
+const PARALLEL: u8 = 7
+const HELP: u8 = 8
+const VERSION: u8 = 9
+const CHECK: u8 = 10
+
+const LONGS: [Long; 30] = [
+    Long { name: "ignore-leading-blanks", letter: 'b', argument: .None },
+    Long { name: "check", letter: CHECK, argument: .Optional },
+    Long { name: "compress-program", letter: COMPRESS, argument: .Needed },
+    Long { name: "debug", letter: DEBUG, argument: .None },
+    Long { name: "dictionary-order", letter: 'd', argument: .None },
+    Long { name: "ignore-case", letter: 'f', argument: .None },
+    Long { name: "files0-from", letter: FILES0, argument: .Needed },
+    Long { name: "general-numeric-sort", letter: 'g', argument: .None },
+    Long { name: "ignore-nonprinting", letter: 'i', argument: .None },
+    Long { name: "key", letter: 'k', argument: .Needed },
+    Long { name: "merge", letter: 'm', argument: .None },
+    Long { name: "month-sort", letter: 'M', argument: .None },
+    Long { name: "numeric-sort", letter: 'n', argument: .None },
+    Long { name: "human-numeric-sort", letter: 'h', argument: .None },
+    Long { name: "version-sort", letter: 'V', argument: .None },
+    Long { name: "random-sort", letter: 'R', argument: .None },
+    Long { name: "random-source", letter: RANDOM_SOURCE, argument: .Needed },
+    Long { name: "sort", letter: SORT, argument: .Needed },
+    Long { name: "output", letter: 'o', argument: .Needed },
+    Long { name: "reverse", letter: 'r', argument: .None },
+    Long { name: "stable", letter: 's', argument: .None },
+    Long { name: "batch-size", letter: BATCH, argument: .Needed },
+    Long { name: "buffer-size", letter: 'S', argument: .Needed },
+    Long { name: "field-separator", letter: 't', argument: .Needed },
+    Long { name: "temporary-directory", letter: 'T', argument: .Needed },
+    Long { name: "unique", letter: 'u', argument: .None },
+    Long { name: "zero-terminated", letter: 'z', argument: .None },
+    Long { name: "parallel", letter: PARALLEL, argument: .Needed },
+    Long { name: "help", letter: HELP, argument: .None },
+    Long { name: "version", letter: VERSION, argument: .None },
+]
+
+const PLAIN_LETTERS: str = "bcCdfghimMnrRsuVz"
+const ARGUMENT_LETTERS: str = "koStTy"
+
+/// Arguments of `--sort` and `--check`, and the letters they stand for.
+const SORTS: [(str, u8); 6] = [
+    ("general-numeric", 'g'), ("human-numeric", 'h'), ("month", 'M'),
+    ("numeric", 'n'), ("random", 'R'), ("version", 'V'),
+]
+const CHECKS: [(str, u8); 3] = [("quiet", 'C'), ("silent", 'C'), ("diagnose-first", 'c')]
+
+/// What has been read so far.
+priv struct Reading {
+    program: std.bytes.Bytes
+    args: Vec<std.bytes.Bytes>
+    utf8: bool
+    flags: Flags
+    keys: Vec<bsort.key.Key>
+    key_flags: Vec<Flags>
+    tab: u64
+    delim: u8
+    stable: bool
+    unique: bool
+    files: Vec<std.bytes.Bytes>
+    check: u8
+    merge: bool
+    output: Option<std.bytes.Bytes>
+    memory: Option<u64>
+    temp_dirs: Vec<std.bytes.Bytes>
+    batch: Option<u64>
+    workers: Option<u64>
+    compress: Option<std.bytes.Bytes>
+    files0: Option<std.bytes.Bytes>
+    random_source: Option<std.bytes.Bytes>
+    debug: bool
+}
+
+/// The number at the start of `d[at..]`, or none. Too large a number stays the largest one.
+@overflow(wrap)
+priv fn count_at(d: [u8], mut at: u64) -> Option<u64> {
+    let i = at
+    while i < d.len() && std.bytes.is_space(d[i]) { i += 1 }
+    if i < d.len() && d[i] == '+' { i += 1 }
+    let from = i
+    let n: u64 = 0
+    while i < d.len() && d[i] >= '0' && d[i] <= '9' {
+        let v = (d[i] - '0').to_u64()
+        n = if n > (std.u64.MAX - v) / 10 { std.u64.MAX } else { n * 10 + v }
+        i += 1
+    }
+    if i == from { return .None }
+    at = i
+    .Some(n)
+}
+
+/// Reads ordering letters from `d[at..]` into `f`.
+priv fn read_flags(d: [u8], mut at: u64, mut f: Flags, start: bool, end: bool) {
+    while at < d.len() {
+        match d[at] {
+            'b' => {
+                if start { f.blank_start = true }
+                if end { f.blank_end = true }
+            }
+            'd' => f.dictionary = true
+            'f' => f.fold = true
+            'g' => f.general = true
+            'h' => f.human = true
+            'i' => f.printing = true
+            'M' => f.month = true
+            'n' => f.numeric = true
+            'R' => f.random = true
+            'r' => f.reverse = true
+            'V' => f.version = true
+            _ => return
+        }
+        at += 1
+    }
+}
+
+priv fn Reading.quote(r: Reading, d: [u8]) -> str { bsort.fault.quote(d, r.utf8) }
+
+priv fn Reading.bad_field(r: Reading, what: str, spec: [u8]) -> bsort.fault.Fault {
+    bsort.fault.Fault.new("$what: invalid field specification ${r.quote(spec)}")
+}
+
+/// A field or character number that has to be there.
+priv fn Reading.count(r: Reading, d: [u8], mut at: u64, what: str) -> u64 fails { bsort.fault.Fault } {
+    let from = at
+    match count_at(d, mut at) {
+        .Some(n) => n
+        .None => return fail bsort.fault.Fault.new("$what: invalid count at start of ${r.quote(d[from..])}")
+    }
+}
+
+/// `-k POS1[,POS2]`.
+priv fn Reading.add_key(mut r: Reading, d: [u8]) fails { bsort.fault.Fault } {
+    let k = bsort.key.Key {}
+    let f = Flags {}
+    let at: u64 = 0
+    let field = r.count(d, mut at, "invalid number at field start")?
+    if field == 0 { return fail r.bad_field("field number is zero", d) }
+    k.from_field = field - 1
+    if at < d.len() && d[at] == '.' {
+        at += 1
+        let char = r.count(d, mut at, "invalid number after '.'")?
+        if char == 0 { return fail r.bad_field("character offset is zero", d) }
+        k.from_char = char - 1
+    }
+    read_flags(d, mut at, mut f, true, false)
+    if at < d.len() && d[at] == ',' {
+        at += 1
+        let end = r.count(d, mut at, "invalid number after ','")?
+        if end == 0 { return fail r.bad_field("field number is zero", d) }
+        k.to_field = end - 1
+        if at < d.len() && d[at] == '.' {
+            at += 1
+            k.to_char = r.count(d, mut at, "invalid number after '.'")?
+        }
+        read_flags(d, mut at, mut f, false, true)
+    }
+    if at < d.len() { return fail r.bad_field("stray character in field spec", d) }
+    r.keys.push(k)
+    r.key_flags.push(f)
+}
+
+/// The old `+POS1 [-POS2]`. False if `d` isn't one after all, and so names a file.
+priv fn Reading.add_old_key(mut r: Reading, d: [u8], end: Option<std.bytes.Bytes>) -> bool fails { bsort.fault.Fault } {
+    let k = bsort.key.Key { obsolete: true }
+    let f = Flags {}
+    let at: u64 = 1
+    if count_at(d, mut at) is .Some(n) { k.from_field = n } else { return false }
+    if at < d.len() && d[at] == '.' {
+        at += 1
+        if count_at(d, mut at) is .Some(n) { k.from_char = n } else { return false }
+    }
+    read_flags(d, mut at, mut f, true, false)
+    if at < d.len() { return false }
+    if end is .Some(e) {
+        let to = e.view_of()
+        at = 1
+        k.to_field = r.count(to, mut at, "invalid number after '-'")?
+        if at < to.len() && to[at] == '.' {
+            at += 1
+            k.to_char = r.count(to, mut at, "invalid number after '.'")?
+        }
+        // `-2` ends where field 2 does, which counting from zero is field 1 as a whole.
+        if k.to_char == 0 && k.to_field > 0 { k.to_field -= 1 }
+        read_flags(to, mut at, mut f, false, true)
+        if at < to.len() { return fail r.bad_field("stray character in field spec", to) }
+    }
+    r.keys.push(k)
+    r.key_flags.push(f)
+    true
+}
+
+priv fn incompatible(letters: str) -> bsort.fault.Fault { bsort.fault.Fault.new("options '-$letters' are incompatible") }
+
+/// The value of a size or count, or which way it is wrong.
+priv enum Amount { Fine { n: u64 }, Invalid, Suffix, Huge }
+
+/// `percent` of `n`, or the largest number if that is more.
+@overflow(wrap)
+priv fn share_of(n: u64, percent: u64) -> u64 {
+    if percent > std.u64.MAX / n { std.u64.MAX } else { n * percent / 100 }
+}
+
+/// `-S`: kibibytes, unless a suffix says otherwise.
+@overflow(wrap)
+priv fn memory_of(d: [u8]) -> Amount needs { bsort.memory.Conf } {
+    let at: u64 = 0
+    let n = match count_at(d, mut at) {
+        .Some(x) => x
+        .None => return .Invalid
+    }
+    let left = d.len() - at
+    if left > 1 { return .Suffix }
+    let power: u64 = if left == 0 { 1 } else {
+        match d[at] {
+            'b' => 0
+            '%' => return .Fine { n: share_of(bsort.memory.physical(), n) }
+            'k' | 'K' => 1
+            'm' | 'M' => 2
+            'g' | 'G' => 3
+            't' | 'T' => 4
+            'P' => 5
+            'E' => 6
+            'Z' => 7
+            'Y' => 8
+            'R' => 9
+            'Q' => 10
+            _ => return .Suffix
+        }
+    }
+    if n == std.u64.MAX { return .Huge }
+    for _ in 0..power {
+        if n > std.u64.MAX / 1024 { return .Huge }
+        n *= 1024
+    }
+    .Fine { n }
+}
+
+/// A plain number.
+priv fn amount_of(d: [u8]) -> Amount {
+    let at: u64 = 0
+    match count_at(d, mut at) {
+        .Some(n) => if at < d.len() { .Suffix } else { .Fine { n } }
+        .None => .Invalid
+    }
+}
+
+priv fn Reading.bad_amount(r: Reading, a: Amount, option: str, d: [u8]) -> bsort.fault.Fault {
+    let q = r.quote(d)
+    bsort.fault.Fault.new(match a {
+        .Suffix => "invalid suffix in $option argument $q"
+        .Huge => "$option argument $q too large"
+        _ => "invalid $option argument $q"
+    })
+}
+
+/// Finds an option by its name or the start of it.
+priv fn Reading.find_long(r: Reading, name: [u8], whole: [u8]) -> Long fails { bsort.fault.Fault } {
+    let found: Vec<u64> = []
+    for i in 0..LONGS.len() {
+        let l = LONGS[i]
+        if std.bytes.eq(l.name, name) { return l.clone() }
+        if std.bytes.starts_with(l.name, name) { found.push(i) }
+    }
+    if found.len() == 1 { return LONGS[found[0]].clone() }
+    let shown = bsort.fault.text_of(name)
+    if found.is_empty() {
+        return fail bsort.fault.Fault.new("unrecognized option '${bsort.fault.text_of(whole)}'").help(r.program.view_of())
+    }
+    let list = ""
+    for i in found { list = "$list '--${LONGS[i].name}'" }
+    fail bsort.fault.Fault.new("option '--$shown' is ambiguous; possibilities:$list").help(r.program.view_of())
+}
+
+/// The letter for a word that `--sort` or `--check` takes, which may be cut short.
+priv fn Reading.word(r: Reading, option: str, d: [u8], words: [(str, u8)]) -> u8 fails { bsort.fault.Fault } {
+    let found: u8 = 0
+    let clash = false
+    for w in words {
+        if std.bytes.eq(w.0, d) { return w.1 }
+        if std.bytes.starts_with(w.0, d) {
+            if found != 0 && found != w.1 { clash = true }
+            found = w.1
+        }
+    }
+    if found != 0 && !clash { return found }
+    let kind = if clash { "ambiguous" } else { "invalid" }
+    let f = bsort.fault.Fault.new("$kind argument ${r.quote(d)} for ${r.quote(option)}").plain("Valid arguments are:")
+    let i: u64 = 0
+    while i < words.len() {
+        let line = "  - ${r.quote(words[i].0)}"
+        while i + 1 < words.len() && words[i + 1].1 == words[i].1 {
+            i += 1
+            line = "$line, ${r.quote(words[i].0)}"
+        }
+        f = f.plain(line)
+        i += 1
+    }
+    fail f.help(r.program.view_of()).exit(1)
+}
+
+/// Stores an argument that may be given again only if it stays the same.
+priv fn once(mut slot: Option<std.bytes.Bytes>, d: [u8], what: str) fails { bsort.fault.Fault } {
+    if slot is .Some(old) && !std.bytes.eq(old.view_of(), d) { return fail bsort.fault.Fault.new("multiple $what specified") }
+    slot = .Some(bytes_of(d))
+}
+
+priv fn bytes_of(d: [u8]) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(d)
+    b
+}
+
+/// Acts on one option. `long` is its long name if that is how it was written.
+priv fn Reading.apply(mut r: Reading, letter: u8, long: str, d: [u8]) needs { std.os.Libc, bsort.memory.Conf } fails { bsort.fault.Fault } {
+    let one: [u8; 1] = [letter]
+    let shown = if long == "" { "-${bsort.fault.text_of(one)}" } else { "--$long" }
+    match letter {
+        'c' | 'C' | CHECK => {
+            let c = if letter != CHECK { letter } else if d.is_empty() { 'c' } else { r.word("--check", d, CHECKS)? }
+            if r.check != 0 && r.check != c { return fail incompatible("cC") }
+            r.check = c
+        }
+        'k' => r.add_key(d)?
+        'm' => r.merge = true
+        'o' => once(mut r.output, d, "output files")?
+        's' => r.stable = true
+        'S' => match memory_of(d) {
+            .Fine { n } => r.memory = .Some(std.num.max(n, r.memory ?? 0))
+            bad => return fail r.bad_amount(bad, shown, d)
+        }
+        't' => {
+            if d.is_empty() { return fail bsort.fault.Fault.new("empty tab") }
+            let nul = std.bytes.eq(d, "\\0")
+            if d.len() > 1 && !nul { return fail bsort.fault.Fault.new("multi-character tab ${r.quote(d)}") }
+            let tab: u64 = if nul { 0 } else { d[0].to_u64() }
+            if r.tab != bsort.key.NONE && r.tab != tab { return fail bsort.fault.Fault.new("incompatible tabs") }
+            r.tab = tab
+        }
+        'T' => r.temp_dirs.push(bytes_of(d))
+        'u' => r.unique = true
+        'z' => r.delim = 0
+        'y' => ()
+        BATCH => r.set_batch(d)?
+        COMPRESS => once(mut r.compress, d, "compress programs")?
+        DEBUG => r.debug = true
+        FILES0 => r.files0 = .Some(bytes_of(d))
+        RANDOM_SOURCE => once(mut r.random_source, d, "random sources")?
+        SORT => {
+            let w: [u8; 1] = [r.word("--sort", d, SORTS)?]
+            let at: u64 = 0
+            read_flags(w, mut at, mut r.flags, true, true)
+        }
+        PARALLEL => match amount_of(d) {
+            .Fine { n } => {
+                if n == 0 { return fail bsort.fault.Fault.new("number in parallel must be nonzero") }
+                r.workers = .Some(n)
+            }
+            bad => return fail r.bad_amount(bad, shown, d)
+        }
+        _ => {
+            let at: u64 = 0
+            read_flags(one, mut at, mut r.flags, true, true)
+        }
+    }
+}
+
+priv fn Reading.set_batch(mut r: Reading, d: [u8]) needs { std.os.Libc } fails { bsort.fault.Fault } {
+    let q = r.quote(d)
+    // Standard input, output and error take three.
+    let most = std.os.nofile_soft_limit() - 3
+    match amount_of(d) {
+        .Fine { n } => {
+            if n < 2 {
+                return fail bsort.fault.Fault.new("invalid --batch-size argument $q")
+                    .also("minimum --batch-size argument is ${r.quote("2")}")
+            }
+            if n > most {
+                return fail bsort.fault.Fault.new("--batch-size argument $q too large")
+                    .also("maximum --batch-size argument with current rlimit is $most")
+            }
+            r.batch = .Some(n)
+        }
+        bad => return fail r.bad_amount(bad, "--batch-size", d)
+    }
+}
+
+/// Whether `+POS1` means a key: only in versions of POSIX before 2001 and after 2008.
+priv fn old_keys_allowed() -> bool needs { std.sys.Env } {
+    let at: u64 = 0
+    if std.sys.Env.var_bytes("_POSIX2_VERSION") is .Some(v) {
+        let d = v.view_of()
+        if count_at(d, mut at) is .Some(n) && at == d.len() { return n < 200112 || n >= 200809 }
+    }
+    true
+}
+
+/// Reads the command line.
+pub fn read(program: std.bytes.Bytes, args: Vec<std.bytes.Bytes>, move locale: bsort.locale.Locale) -> Command needs { std.os.Libc, std.sys.Env, bsort.memory.Conf } fails { bsort.fault.Fault } {
+    let r = Reading {
+        program: program.clone(), args: args.clone(), utf8: locale.utf8, flags: Flags {}, keys: [], key_flags: [],
+        tab: bsort.key.NONE, delim: '\n', stable: false, unique: false, files: [], check: 0, merge: false,
+        output: .None, memory: .None, temp_dirs: [], batch: .None, workers: .None, compress: .None,
+        files0: .None, random_source: .None, debug: false,
+    }
+    let posix = std.sys.Env.var_bytes("POSIXLY_CORRECT").is_some()
+    let old_keys = old_keys_allowed()
+    let i: u64 = 0
+    let n = args.len()
+    let rest = false
+    while i < n {
+        let arg = args[i].clone()
+        let a = arg.view_of()
+        // After an operand, a strict POSIX command line has only operands, but `-o FILE` may
+        // follow where old keys are allowed.
+        let late = posix && !r.files.is_empty() && !(old_keys && r.check == 0 && a.len() >= 2 && a[0] == '-' && a[1] == 'o' && (a.len() > 2 || i + 1 < n))
+        if rest || late {
+            r.files.push(arg)
+            i += 1
+            continue
+        }
+        if a.len() < 2 || a[0] != '-' {
+            i += 1
+            let is_key = false
+            if !a.is_empty() && a[0] == '+' {
+                let end = i < n && args[i].len() > 1 && args[i].byte(0) == '-' && args[i].byte(1) >= '0' && args[i].byte(1) <= '9'
+                if old_keys || (end && !posix) {
+                    old_keys = true
+                    is_key = r.add_old_key(a, if end { .Some(args[i].clone()) } else { .None })?
+                    if is_key && end { i += 1 }
+                }
+            }
+            if !is_key { r.files.push(arg) }
+            continue
+        }
+        if std.bytes.eq(a, "--") {
+            rest = true
+            i += 1
+            continue
+        }
+        i += 1
+        if a[1] == '-' {
+            let eq = std.bytes.find_byte(a, 2, a.len(), '=')
+            let has = eq < a.len()
+            let l = r.find_long(a[2..eq], a)?
+            if has && l.argument == .None {
+                return fail bsort.fault.Fault.new("option '--${l.name}' doesn't allow an argument").help(program.view_of())
+            }
+            if l.letter == HELP { return .Help }
+            if l.letter == VERSION { return .Version }
+            if has || l.argument != .Needed {
+                r.apply(l.letter, l.name, if has { a[eq + 1..] } else { a[0..0] })?
+                continue
+            }
+            if i == n { return fail bsort.fault.Fault.new("option '--${l.name}' requires an argument").help(program.view_of()) }
+            let value = args[i].clone()
+            i += 1
+            r.apply(l.letter, l.name, value.view_of())?
+            continue
+        }
+        let at: u64 = 1
+        while at < a.len() {
+            let c = a[at]
+            at += 1
+            if std.bytes.find_byte(PLAIN_LETTERS, 0, PLAIN_LETTERS.len(), c) < PLAIN_LETTERS.len() {
+                r.apply(c, "", a[0..0])?
+                continue
+            }
+            let one: [u8; 1] = [c]
+            if std.bytes.find_byte(ARGUMENT_LETTERS, 0, ARGUMENT_LETTERS.len(), c) == ARGUMENT_LETTERS.len() {
+                return fail bsort.fault.Fault.new("invalid option -- '${bsort.fault.text_of(one)}'").help(program.view_of())
+            }
+            if at < a.len() {
+                r.apply(c, "", a[at..])?
+                break
+            }
+            if i == n { return fail bsort.fault.Fault.new("option requires an argument -- '${bsort.fault.text_of(one)}'").help(program.view_of()) }
+            let value = args[i].clone()
+            // `-y` once took an optional size, so only a number belongs to it.
+            if c != 'y' || is_number(value.view_of()) { i += 1 }
+            r.apply(c, "", value.view_of())?
+        }
+    }
+    r.finish(move locale)?
+}
+
+priv fn is_number(d: [u8]) -> bool {
+    for c in d { if c < '0' || c > '9' { return false } }
+    true
+}
+
+/// The options as one word of letters, in the order GNU `sort` lists them.
+priv fn Flags.letters(f: Flags) -> str {
+    let out = ""
+    if f.dictionary { out = "${out}d" }
+    if f.fold { out = "${out}f" }
+    if f.general { out = "${out}g" }
+    if f.human { out = "${out}h" }
+    if f.printing && !f.dictionary { out = "${out}i" }
+    if f.month { out = "${out}M" }
+    if f.numeric { out = "${out}n" }
+    if f.random { out = "${out}R" }
+    if f.version { out = "${out}V" }
+    out
+}
+
+/// Whether nothing but maybe `r` was given.
+priv fn Flags.is_default(f: Flags) -> bool {
+    let g = f
+    g.reverse = false
+    g == Flags {}
+}
+
+/// Turns flags into what the key does. When several kinds were given, one wins.
+priv fn Flags.onto(f: Flags, mut k: bsort.key.Key) {
+    k.from_blanks = f.blank_start
+    k.to_blanks = f.blank_end
+    k.fold = f.fold
+    k.reverse = f.reverse
+    k.skip = if f.dictionary { .NonDictionary } else if f.printing { .NonPrinting } else { .Nothing }
+    k.kind = if f.numeric { .Numeric } else if f.general { .General } else if f.human { .Human } else if f.month { .Month } else if f.random { .Random } else if f.version { .Version } else { .Text }
+}
+
+/// Resolves the options against each other.
+priv fn Reading.finish(mut r: Reading, move locale: bsort.locale.Locale) -> Command needs { std.os.Libc, std.sys.Env } fails { bsort.fault.Fault } {
+    if r.files0 is .Some(list) { r.read_names(list.view_of())? }
+    let g = r.flags
+    for f in mut r.key_flags {
+        if f.is_default() && !f.reverse { f = g }
+    }
+    let whole_line = r.keys.is_empty() && !g.is_default()
+    if whole_line {
+        r.keys.push(bsort.key.Key {})
+        r.key_flags.push(g)
+    }
+    let random = false
+    for i in 0..r.keys.len() {
+        let f = r.key_flags[i]
+        let kinds: u64 = 0
+        for given in [f.numeric, f.general, f.human, f.month, f.version || f.random || f.dictionary || f.printing] {
+            if given { kinds += 1 }
+        }
+        if kinds > 1 { return fail incompatible(f.letters()) }
+        if f.random { random = true }
+        f.onto(mut r.keys[i])
+    }
+    let warnings: Vec<str> = []
+    if r.debug {
+        if r.check != 0 || r.output.is_some() {
+            let c: [u8; 1] = [if r.check != 0 { r.check } else { 'o' }]
+            return fail bsort.fault.Fault.new("options '-${bsort.fault.text_of(c)} --debug' are incompatible")
+        }
+        warnings = bsort.debug.warnings(r.keys, whole_line, r.tab, r.stable || r.unique, Flags.onto_default(g), locale)
+    }
+    let salt: [u8; 16] = [0; 16]
+    if random { r.read_salt(mut salt)? }
+    if r.temp_dirs.is_empty() {
+        let dir = std.sys.Env.var_bytes("TMPDIR") ?? std.bytes.Bytes.new()
+        r.temp_dirs.push(if dir.is_empty() { bytes_of("/tmp") } else { dir })
+    }
+    if r.files.is_empty() { r.files.push(bytes_of("-")) }
+    if r.check != 0 {
+        let c: [u8; 1] = [r.check]
+        let letter = bsort.fault.text_of(c)
+        if r.files.len() > 1 {
+            return fail bsort.fault.Fault.new("extra operand ${bsort.fault.quote_name(r.files[1].view_of(), r.utf8)} not allowed with -$letter")
+        }
+        if r.output.is_some() { return fail incompatible("${letter}o") }
+    }
+    let plan = bsort.key.Plan {
+        keys: r.keys.clone(),
+        tab: r.tab,
+        delim: r.delim,
+        last_resort: !r.stable && !r.unique,
+        last_reverse: g.reverse,
+        backwards: false,
+        unique: r.unique,
+        locale,
+        salt,
+    }
+    plan.settle()
+    .Sort {
+        options: Options {
+            plan,
+            files: r.files.clone(),
+            check: if r.check == 0 { .No } else if r.check == 'c' { .Report } else { .Quiet },
+            merge: r.merge,
+            output: r.output.clone(),
+            memory: r.memory,
+            temp_dirs: r.temp_dirs.clone(),
+            batch: r.batch,
+            workers: r.workers,
+            compress: r.compress.clone(),
+            debug: r.debug,
+            warnings,
+        },
+    }
+}
+
+priv fn Flags.onto_default(f: Flags) -> bsort.key.Key {
+    let k = bsort.key.Key {}
+    f.onto(mut k)
+    k
+}
+
+/// `--files0-from`: file names that end in NUL.
+priv fn Reading.read_names(mut r: Reading, list: [u8]) needs { std.os.Libc } fails { bsort.fault.Fault } {
+    if !r.files.is_empty() {
+        return fail bsort.fault.Fault.new("extra operand ${bsort.fault.quote_name(r.files[0].view_of(), r.utf8)}")
+            .plain("file operands cannot be combined with --files0-from").help(r.program.view_of())
+    }
+    let text = std.bytes.Bytes.new()
+    let shown = bsort.fault.name(list, r.utf8)
+    let quoted = bsort.fault.quote_name(list, r.utf8)
+    if std.bytes.eq(list, "-") {
+        match try { std.os.read_stdin(mut text)? } {
+            .Ok(_) => ()
+            .Err(_) => return fail bsort.fault.Fault.new("cannot read file names from $quoted")
+        }
+    } else {
+        let fd = match try { std.os.open_bytes(list, std.os.O_RDONLY, 0)? } {
+            .Ok(f) => f
+            .Err(e) => return fail bsort.fault.Fault.io("open failed", shown, e)
+        }
+        defer std.os.close_quiet(move fd)
+        loop {
+            match try { text.read_from_fd(fd, 1 << 16)? } {
+                .Ok(n) => if n == 0 { break }
+                .Err(_) => return fail bsort.fault.Fault.new("cannot read file names from $quoted")
+            }
+        }
+    }
+    let d = text.view_of()
+    let at: u64 = 0
+    while at < d.len() {
+        let end = std.bytes.find_byte(d, at, d.len(), 0)
+        r.files.push(bytes_of(d[at..end]))
+        at = end + 1
+    }
+    if r.files.is_empty() { return fail bsort.fault.Fault.new("no input from $quoted") }
+    for i in 0..r.files.len() {
+        let f = r.files[i].view_of()
+        if std.bytes.eq(f, "-") {
+            return fail bsort.fault.Fault.new("when reading file names from stdin, no file name of ${bsort.fault.quote_name(f, r.utf8)} allowed")
+        }
+        if f.is_empty() { return fail bsort.fault.Fault.new("$shown:${i + 1}: invalid zero-length file name") }
+    }
+}
+
+/// Sixteen bytes that decide the order `-R` gives.
+priv fn Reading.read_salt(r: Reading, mut salt: [u8; 16]) needs { std.os.Libc } fails { bsort.fault.Fault } {
+    let path = r.random_source.clone() ?? bytes_of("/dev/urandom")
+    let shown = bsort.fault.name(path.view_of(), r.utf8)
+    let fd = match try { std.os.open_bytes(path.view_of(), std.os.O_RDONLY, 0)? } {
+        .Ok(f) => f
+        .Err(e) => return fail bsort.fault.Fault.io("open failed", shown, e)
+    }
+    defer std.os.close_quiet(move fd)
+    let got = std.bytes.Bytes.new()
+    while got.len() < 16 {
+        match try { got.read_from_fd_upto(fd, 16 - got.len())? } {
+            .Ok(n) => if n == 0 { return fail bsort.fault.Fault.new("$shown: end of file") }
+            .Err(e) => return fail bsort.fault.Fault.io("read failed", shown, e)
+        }
+    }
+    for i in 0..16 { salt[i] = got.byte(i) }
+}

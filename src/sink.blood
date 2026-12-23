@@ -1,0 +1,9 @@
+/// Where sorted lines go.
+namespace bsort.sink
+
+pub struct Sink { pub raw: i32 }
+
+/// Takes whole lines that belong after everything taken before.
+pub fn Sink.take(mut s: Sink, lines: [u8]) needs { std.os.Libc } fails { std.os.Errno } {
+    std.os.write_raw_all(s.raw, lines)?
+}

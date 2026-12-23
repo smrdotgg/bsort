@@ -1,0 +1,329 @@
+/// Collation keys that order exactly as `strcoll` does, built from the C library's own tables.
+///
+/// `strxfrm` is meant for this, but in glibc the two disagree. Where a character that sorts
+/// backwards on some level (digits and punctuation, on level two) is followed by one that doesn't,
+/// `strcoll` loses the one before it. GNU `sort` compares with `strcoll`, so these keys lose it too.
+///
+/// glibc hands out its tables through `nl_langinfo`. Every string is a list of elements, mostly one
+/// per character. An element has one weight per level, and a string's key is its weights level by
+/// level. An empty weight means the level ignores the element.
+namespace bsort.collate
+
+pub shareable extern service Raw {
+    fn item(item: i32) -> u64 = "nl_langinfo";
+    fn copy(@ptr mut out: [u8], from: u64, n: std.ffi.CSize) -> u64 = "memcpy";
+    fn strcoll(@ptr a: [u8], @ptr b: [u8]) -> i32 = "strcoll";
+}
+
+/// `LC_COLLATE` items in glibc's order: levels, rules, table, weights, extra, indirect.
+const ITEMS: i32 = 0x30000
+const BACKWARD: u8 = 2
+const POSITION: u8 = 4
+const MAX_LEVELS: u64 = 4
+/// Sections of characters with their own rules.
+const MAX_SECTIONS: u64 = 256
+
+pub struct Tables {
+    levels: u64
+    rules: std.bytes.Bytes
+    /// By first byte: an element, or where the longer sequences that start with it are listed.
+    table: std.bytes.Bytes
+    weights: std.bytes.Bytes
+    extra: std.bytes.Bytes
+    indirect: std.bytes.Bytes
+    /// Whether the byte is a whole element unless a byte past 127 follows somewhere.
+    simple: [bool; 256]
+    /// Each simple byte's weights: up to three bytes, first one lowest, and their number on top.
+    ascii: [[u32; 4]; 128]
+    /// Whether each simple byte sorts backwards on each level.
+    back: [[bool; 4]; 128]
+}
+
+/// Four bytes of a table: an element, with its section on top of where its weights are, or a
+/// negative number that leads elsewhere.
+@inline(always)
+priv fn word(b: std.bytes.Bytes, at: u64) -> u32 { std.bytes.load_u32_le(b.view_of(), at) }
+
+const NEGATIVE: u32 = 0x8000_0000
+
+@inline(always) @overflow(wrap)
+priv fn negated(x: u32) -> u64 { (0 - x).to_u64() }
+
+/// Copies the tables of the locale in force. `.None` if the C library keeps none, or if they turn
+/// out not to order things the way it does.
+pub fn Tables.load() -> Option<Tables> needs { Raw } {
+    if !(std.os.target() is .Linux) { return .None }
+    let levels = Raw.item(ITEMS) & 0xFFFF_FFFF
+    if levels == 0 || levels > MAX_LEVELS { return .None }
+    let at: Vec<u64> = Vec.from_fn(6) { i => Raw.item(ITEMS + 1 + i.to_i32()) }
+    // The parts lie one after another, so each ends where the next one starts.
+    for i in 1..5 { if at[i] >= at[i + 1] || at[i + 1] - at[i] > 1 << 26 { return .None } }
+    if at[2] - at[1] != 1024 { return .None }
+    let t = Tables {
+        levels,
+        rules: copied(at[0], if at[1] > at[0] { std.num.min(at[1] - at[0], levels * MAX_SECTIONS) } else { levels }),
+        table: copied(at[1], 1024),
+        weights: copied(at[2], at[3] - at[2]),
+        extra: copied(at[3], at[4] - at[3]),
+        indirect: copied(at[4], at[5] - at[4]),
+        simple: [false; 256],
+        ascii: [[0; 4]; 128],
+        back: [[false; 4]; 128],
+    }
+    for c in 1..128 { t.prepare(c.to_u8()) }
+    if t.agrees() { .Some(t) } else { .None }
+}
+
+priv fn copied(from: u64, n: u64) -> std.bytes.Bytes needs { Raw } {
+    let b = std.bytes.Bytes.zeroed(n + 16)
+    let _ = Raw.copy(mut b.slice_mut(0, n), from, std.ffi.CSize.from_u64(n))
+    b
+}
+
+/// Works out one ASCII character ahead of time.
+priv fn Tables.prepare(mut t: Tables, c: u8) {
+    let first = word(t.table, c.to_u64() * 4)
+    if first >= NEGATIVE && t.has_ascii_sequence(negated(first)) { return }
+    let one: [u8; 1] = [c]
+    let at: u64 = 0
+    let e = t.element(one, mut at)
+    for level in 0..t.levels {
+        let (from, n) = t.weight(e, level)
+        if n > 3 { return }
+        let w: u32 = n.to_u32() << 24
+        for i in 0..n { w |= t.weights.byte(from + i).to_u32() << (8 * i).to_u32() }
+        t.ascii[c.to_u64()][level] = w
+        t.back[c.to_u64()][level] = t.is_backward(e, level)
+    }
+    t.simple[c.to_u64()] = true
+}
+
+/// Whether the list at `at` in `extra` has a sequence that goes on with an ASCII character.
+priv fn Tables.has_ascii_sequence(t: Tables, from: u64) -> bool {
+    let at = from
+    loop {
+        let index = word(t.extra, at)
+        let n = t.extra.byte(at + 4).to_u64()
+        if n == 0 { return false }
+        if t.extra.byte(at + 5) < 0x80 { return true }
+        at = (at + 5 + (if index >= NEGATIVE { 2 * n } else { n }) + 3) / 4 * 4
+    }
+}
+
+/// The element at `d[at]`, which moves past it.
+@overflow(wrap)
+priv fn Tables.element(t: Tables, d: [u8], mut at: u64) -> u32 {
+    let first = word(t.table, d[at].to_u64() * 4)
+    at += 1
+    if first < NEGATIVE { return first }
+    // Several sequences start with this byte. The list ends with one that is just the byte.
+    let p = negated(first)
+    let extra = t.extra.view_of()
+    let left = d.len() - at
+    loop {
+        let index = std.bytes.load_u32_le(extra, p)
+        let n = extra[p + 4].to_u64()
+        p += 5
+        let single = index < NEGATIVE
+        if n <= left {
+            if single {
+                let same: u64 = 0
+                while same < n && extra[p + same] == d[at + same] { same += 1 }
+                if same == n {
+                    at += n
+                    return index
+                }
+            } else if !is_less(d[at..at + n], extra[p..p + n]) && !is_less(extra[p + n..p + 2 * n], d[at..at + n]) {
+                // A range of characters, whose elements are listed in order.
+                let offset: u64 = 0
+                for i in 0..n { offset = (offset << 8) + d[at + i].to_u64() - extra[p + i].to_u64() }
+                at += n
+                return word(t.indirect, (negated(index) + offset) * 4)
+            }
+        }
+        p = (p + (if single { n } else { 2 * n }) + 3) / 4 * 4
+    }
+}
+
+@inline
+priv fn is_less(a: [u8], b: [u8]) -> bool { std.bytes.cmp(a, b) == .Less }
+
+/// Where an element's weight on a level is, and how long it is.
+@inline
+priv fn Tables.weight(t: Tables, e: u32, level: u64) -> (u64, u64) {
+    let w = t.weights.view_of()
+    let at = (e & 0xFF_FFFF).to_u64()
+    let n = w[at].to_u64()
+    for _ in 0..level {
+        at += 1 + n
+        n = w[at].to_u64()
+    }
+    (at + 1, n)
+}
+
+@inline
+priv fn Tables.is_backward(t: Tables, e: u32, level: u64) -> bool {
+    t.rules.byte((e >> 24).to_u64() * t.levels + level) & BACKWARD != 0
+}
+
+/// Elements of a string with characters past ASCII.
+pub struct Scratch { elements: Vec<u32>, order: Vec<u32> }
+
+pub fn Scratch.new() -> Scratch { Scratch { elements: [], order: [] } }
+
+/// Appends the key of `text`. A closed key ends in a way that nothing after it can blur.
+///
+/// NULs split the text into parts. A part starts with 1 if it is empty and 2 if it isn't, and each
+/// of its levels ends with 0, which no weight contains.
+pub fn Tables.push_key(t: Tables, text: [u8], closed: bool, mut s: Scratch, mut out: std.bytes.Bytes) {
+    let n = text.len()
+    let from: u64 = 0
+    while n > 0 && from <= n {
+        let to = std.bytes.find_byte(text, from, n, 0)
+        if to == from { out.push_byte(1) } else {
+            out.push_byte(2)
+            t.push_part(text[from..to], mut s, mut out)
+        }
+        from = to + 1
+    }
+    if closed { out.push_byte(0) }
+}
+
+priv fn Tables.push_part(t: Tables, d: [u8], mut s: Scratch, mut out: std.bytes.Bytes) {
+    for c in d {
+        if !t.simple[c.to_u64()] {
+            t.push_mixed(d, mut s, mut out)
+            return
+        }
+    }
+    out.reserve(d.len() * 12 + 16)
+    for level in 0..t.levels {
+        if t.rules.byte(level) & POSITION != 0 { t.push_ascii_positions(d, level, mut out) } else { t.push_ascii(d, level, mut out) }
+        out.push_byte(0)
+    }
+}
+
+@inline(always)
+priv fn push_weight(w: u32, mut out: std.bytes.Bytes) {
+    let n = w >> 24
+    if n == 0 { return }
+    out.push_byte((w & 0xFF).to_u8())
+    if n > 1 { out.push_byte(((w >> 8) & 0xFF).to_u8()) }
+    if n > 2 { out.push_byte(((w >> 16) & 0xFF).to_u8()) }
+}
+
+/// Appends one level of an ASCII string.
+priv fn Tables.push_ascii(t: Tables, d: [u8], level: u64, mut out: std.bytes.Bytes) {
+    let n = d.len()
+    let i: u64 = 0
+    while i < n {
+        let c = (d[i] & 127).to_u64()
+        if !t.back[c][level] {
+            push_weight(t.ascii[c][level], mut out)
+            i += 1
+            continue
+        }
+        let j = i + 1
+        while j < n && t.back[(d[j] & 127).to_u64()][level] { j += 1 }
+        let k = j
+        while k > i {
+            k -= 1
+            if k + 2 != j || j == n { push_weight(t.ascii[(d[k] & 127).to_u64()][level], mut out) }
+        }
+        i = j
+    }
+}
+
+/// Appends a level on which it also counts how many ignored characters came before each weight.
+priv fn Tables.push_ascii_positions(t: Tables, d: [u8], level: u64, mut out: std.bytes.Bytes) {
+    let gap: u64 = 1
+    for c in d {
+        let w = t.ascii[(c & 127).to_u64()][level]
+        if w >> 24 == 0 {
+            gap += 1
+            continue
+        }
+        push_gap(gap, mut out)
+        push_weight(w, mut out)
+        // Below every weight, so a weight that is the start of another comes first.
+        out.push_byte(1)
+        gap = 1
+    }
+}
+
+/// Appends a count, one byte for a small one.
+@inline
+priv fn push_gap(n: u64, mut out: std.bytes.Bytes) {
+    if n < 0xF0 { out.push_byte(n.to_u8()) } else {
+        out.push_byte(0xF0)
+        out.push_u64_be(n)
+    }
+}
+
+/// The general case of [[Tables.push_part]].
+priv fn Tables.push_mixed(t: Tables, d: [u8], mut s: Scratch, mut out: std.bytes.Bytes) {
+    s.elements.clear()
+    let at: u64 = 0
+    while at < d.len() { s.elements.push(t.element(d, mut at)) }
+    let n = s.elements.len()
+    for level in 0..t.levels {
+        s.order.clear()
+        let i: u64 = 0
+        while i < n {
+            let j = i
+            while j < n && t.is_backward(s.elements[j], level) { j += 1 }
+            let k = j
+            while k > i {
+                k -= 1
+                if k + 2 != j || j == n { s.order.push(s.elements[k]) }
+            }
+            if j < n { s.order.push(s.elements[j]) }
+            i = j + 1
+        }
+        let position = t.rules.byte(level) & POSITION != 0
+        let gap: u64 = 1
+        for e in s.order {
+            let (from, len) = t.weight(e, level)
+            if len == 0 {
+                gap += 1
+                continue
+            }
+            if position { push_gap(gap, mut out) }
+            out.push_bytes(t.weights.view_range(from, from + len))
+            if position { out.push_byte(1) }
+            gap = 1
+        }
+        out.push_byte(0)
+    }
+}
+
+/// Strings that exercise what makes locales differ: case, accents, digits next to letters and
+/// punctuation, scripts, and bytes that are no character at all.
+const PROBES: [str; 26] = [
+    "a", "A", "b", "B", "aa", "ab", "1a", "1.A", ".1A", "a.1", "1.1a", "12a", "12.b", "10", "9", "_", "- -", "co-op", "coop",
+    "\u{e9}", "e\u{301}", "\u{c9}a", "\u{df}", "ss", "\u{65e5}1\u{672c}", "\u{436}a-1",
+]
+
+/// Whether the keys order the probes the way the C library does.
+priv fn Tables.agrees(t: Tables) -> bool needs { Raw } {
+    let s = Scratch.new()
+    let texts: Vec<std.bytes.Bytes> = []
+    let keys: Vec<std.bytes.Bytes> = []
+    for p in PROBES {
+        let text = std.bytes.Bytes.new()
+        text.push_str(p)
+        let key = std.bytes.Bytes.new()
+        t.push_key(text.view_of(), false, mut s, mut key)
+        text.push_byte(0)
+        texts.push(text)
+        keys.push(key)
+    }
+    for i in 0..texts.len() {
+        for j in 0..i {
+            let c = Raw.strcoll(texts[i].view_of(), texts[j].view_of())
+            let want: std.Ordering = if c < 0 { .Less } else if c > 0 { .Greater } else { .Equal }
+            if std.bytes.cmp(keys[i].view_of(), keys[j].view_of()) != want { return false }
+        }
+    }
+    true
+}

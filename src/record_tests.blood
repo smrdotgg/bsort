@@ -1,0 +1,112 @@
+namespace bsort.record
+
+/// `text` with room for wide loads past its end.
+priv fn padded(text: str) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_str(text)
+    b.resize(b.len() + PAD, 0xFF)
+    b
+}
+
+priv fn records(d: [u8], text_len: u64) -> Vec<Rec> {
+    let out: Vec<Rec> = []
+    let from: u64 = 0
+    for i in 0..text_len {
+        if d[i] == '\n' {
+            out.push(Rec { key: chunk(d, from, i), loc: locate(from, i) })
+            from = i + 1
+        }
+    }
+    out
+}
+
+priv fn sorted_text(text: str) -> str fails { std.Malformed } {
+    let b = padded(text)
+    let d = b.view_of()
+    let a = records(d, text.len())
+    let s = Lines { d, delim: '\n' }
+    sort_keys(mut a.view_of_mut())
+    sort_runs(s, mut a.view_of_mut(), 8)
+    let out = std.bytes.Bytes.new()
+    for r in a { out.push_bytes(d[start_of(r.loc)..end_of(d, '\n', r.loc) + 1]) }
+    out.to_str()?
+}
+
+test "short lines sort by byte" {
+    assert sorted_text("b\na\n\nab\nB\n")? == "\nB\na\nab\nb\n"
+}
+
+test "lines that share many bytes sort by what follows" {
+    assert sorted_text("prefix-prefix-b\nprefix-prefix-a\nprefix-prefix\nprefix-prefix-\n")?
+        == "prefix-prefix\nprefix-prefix-\nprefix-prefix-a\nprefix-prefix-b\n"
+}
+
+test "a NUL sorts after the end of the line" {
+    assert sorted_text("a\0\na\na\0\0b\n")? == "a\na\0\na\0\0b\n"
+}
+
+test "keys sort whatever order they start in" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    for shape in 0..5u64 {
+        let a: Vec<Rec> = []
+        for i in 0..5000u64 {
+            let k = match shape {
+                0 => rng.next()
+                1 => i
+                2 => 5000 - i
+                3 => rng.next() % 7
+                _ => if i < 2500 { i } else { 5000 - i }
+            }
+            a.push(Rec { key: k, loc: i })
+        }
+        sort_keys(mut a.view_of_mut())
+        let ok = true
+        let sum: u64 = 0
+        for i in 0..a.len() {
+            sum += a[i].loc
+            if i > 0 && a[i - 1].key > a[i].key { ok = false }
+        }
+        assert ok
+        assert sum == 5000 * 4999 / 2
+    }
+}
+
+test "the heap fallback sorts too" {
+    let a: Vec<Rec> = []
+    for i in 0..1000u64 { a.push(Rec { key: i * 7919 % 1000, loc: i }) }
+    heap(mut a.view_of_mut())
+    let ok = true
+    for i in 0..1000u64 { if a[i].key != i { ok = false } }
+    assert ok
+}
+
+test "strings sort like a plain comparison" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let b = std.bytes.Bytes.new()
+    let want: Vec<Vec<u8>> = []
+    for _ in 0..3000u64 {
+        let line: Vec<u8> = []
+        // Few letters and repeated blocks, so many lines share long starts.
+        for _ in 0..rng.next() % 6 {
+            let c = (rng.next() % 3).to_u8()
+            for _ in 0..rng.next() % 9 { line.push(if c == 0 { 0 } else { 'a' + c }) }
+        }
+        b.push_bytes(line)
+        b.push_byte('\n')
+        want.push(move line)
+    }
+    let n = b.len()
+    b.resize(n + PAD, 0)
+    let d = b.view_of()
+    let a = records(d, n)
+    let s = Lines { d, delim: '\n' }
+    sort_keys(mut a.view_of_mut())
+    sort_runs(s, mut a.view_of_mut(), 8)
+    want.sort_by { x, y => std.bytes.cmp(x, y) }
+    let ok = a.len() == want.len()
+    for i in 0..want.len() {
+        let loc = a[i].loc
+        if !std.bytes.eq(d[start_of(loc)..end_of(d, '\n', loc)], want[i]) { ok = false }
+    }
+    assert ok
+}

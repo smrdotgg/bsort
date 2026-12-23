@@ -1,0 +1,98 @@
+/// Work done out of order whose output still goes out in order.
+namespace bsort.queue
+
+/// Finished tasks waiting for their turn, and buffers waiting for a task.
+priv struct Waiting {
+    ready: Vec<Option<std.bytes.Bytes>>
+    /// The task whose lines go out next.
+    next: u64
+    writing: bool
+    free: Vec<std.bytes.Bytes>
+}
+
+/// What the workers of one job share.
+pub linear struct Queue {
+    priv waiting: std.sync.Mutex<Waiting>
+    priv out: std.sync.Mutex<bsort.sink.Sink>
+    priv tasks: u64
+    priv claim: std.sync.Atomic<u64>
+    priv failed: std.sync.Atomic<bool>
+    /// Finished tasks can only pile up while an earlier one runs. A permit is taken before a task
+    /// is, so the earliest task always has one.
+    priv permits: std.sync.Semaphore
+}
+
+pub fn Queue.new(tasks: u64, workers: u64, move out: bsort.sink.Sink) -> Queue {
+    Queue {
+        waiting: std.sync.Mutex.new(Waiting { ready: Vec.from_fn(tasks) { _ => .None }, next: 0, writing: false, free: [] }),
+        out: std.sync.Mutex.new(move out),
+        tasks,
+        claim: std.sync.Atomic.new(0u64),
+        failed: std.sync.Atomic.new(false),
+        permits: std.sync.Semaphore.new(3 * workers),
+    }
+}
+
+/// Gives the sink back once the workers are done.
+pub fn Queue.into_sink(move s: Queue) -> bsort.sink.Sink {
+    let Queue { waiting, out, tasks: _, claim: _, failed: _, permits: _ } = move s
+    let _ = waiting.into_inner()
+    out.into_inner()
+}
+
+/// The next task to sort, or none once all are taken.
+pub fn Queue.next_task(s: Queue) -> Option<u64> {
+    s.permits.acquire(1)
+    let i = s.claim.fetch_add(1, .Relaxed)
+    if i < s.tasks && !s.failed.load(.Relaxed) { return .Some(i) }
+    s.permits.release(1)
+    .None
+}
+
+/// An empty buffer for a task to fill.
+pub fn Queue.spare(s: Queue) -> std.bytes.Bytes {
+    let buf = s.waiting.with { mut q => q.free.pop() ?? std.bytes.Bytes.new() }
+    buf.clear()
+    buf
+}
+
+/// Queues a finished task. True if the caller has to write now.
+pub fn Queue.finish(s: Queue, i: u64, move lines: std.bytes.Bytes) -> bool {
+    let done: Option<std.bytes.Bytes> = .Some(move lines)
+    s.waiting.with { mut q =>
+        q.ready[i] = done.take()
+        let turn = !q.writing && q.next == i
+        if turn { q.writing = true }
+        turn
+    }
+}
+
+/// Stops handing out tasks.
+pub fn Queue.give_up(s: Queue) {
+    s.failed.store(true, .Relaxed)
+    s.permits.release(s.tasks)
+}
+
+/// Writes finished tasks until the next one isn't. Anything a failed write leaves is dropped.
+pub fn Queue.write_ready(s: Queue) needs { std.os.Libc } fails { std.os.Errno } {
+    let more = true
+    while more {
+        let taken = s.waiting.with { mut q =>
+            let at = q.next
+            q.ready[at].take()
+        }
+        if !s.failed.load(.Relaxed) {
+            errdefer s.give_up()
+            if taken is .Some(lines) { s.out.with_try { mut o => o.take(lines.view_of())? } }
+        }
+        more = s.waiting.with { mut q =>
+            if taken.take() is .Some(lines) { q.free.push(lines) }
+            q.next += 1
+            let more = q.next < q.ready.len() && q.ready[q.next].is_some()
+            q.writing = more
+            more
+        }
+        s.permits.release(1)
+    }
+}
+

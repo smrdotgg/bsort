@@ -1,0 +1,291 @@
+/// `-g`: numbers in floating point notation as order-preserving bytes.
+///
+/// GNU sort compares these as x87 `long double`s, so two spellings are equal exactly when they
+/// round to the same 80-bit value. Blood has no such type. This reads `strtold`'s grammar and
+/// rounds to a 64-bit mantissa itself, half to even, down through the denormals.
+///
+/// A key is a class byte, and for a number ten more: sign and exponent, then mantissa. Text that
+/// isn't a number comes first, then NaNs, then numbers.
+namespace bsort.float
+
+const NOT_A_NUMBER: u8 = 0
+const NEGATIVE_NAN: u8 = 1
+const POSITIVE_NAN: u8 = 2
+const NUMBER: u8 = 3
+
+/// The exponent of the lowest mantissa bit of a denormal.
+const MIN_EXP: i64 = -16445
+const INF_EXP: u64 = 0x7FFF
+/// Decimal digits kept before the rest collapses into one sticky digit. Halfway points between two
+/// 80-bit values end well before this.
+const MAX_DIGITS: u64 = 20000
+
+/// `mant * 2^(exp - 16446)`, with the exponent already biased the way the x87 format stores it.
+@derive(Copy)
+priv struct Wide { exp: u64, mant: u64 }
+
+const INFINITY: Wide = Wide { exp: INF_EXP, mant: 0x8000_0000_0000_0000 }
+const ZERO: Wide = Wide { exp: 0, mant: 0 }
+
+/// The value and which class it is. `negative` is meaningless for text.
+@derive(Copy)
+priv struct Parsed { class: u8, negative: bool, value: Wide }
+
+const TEXT: Parsed = Parsed { class: NOT_A_NUMBER, negative: false, value: ZERO }
+
+/// Rounds `mant * 2^exp`, plus something less than the lowest bit if `sticky`, half to even.
+/// `mant` isn't zero.
+@overflow(wrap)
+priv fn round64(mant: u64, exp: i64, half: bool, sticky: bool) -> Wide {
+    let lead = mant.leading_zeros()
+    // Exact callers may pass a short mantissa: nothing was lost, so it only needs shifting up.
+    let m = mant << lead
+    let e = exp - lead.to_i64()
+    if e < MIN_EXP {
+        let drop = (MIN_EXP - e).to_u64()
+        if drop > 64 { return ZERO }
+        let kept = if drop == 64 { 0 } else { m >> drop }
+        let guard = (m >> (drop - 1)) & 1 == 1
+        let below = half || sticky || (drop > 1 && m << (65 - drop) != 0)
+        let up = guard && (below || kept & 1 == 1)
+        let r = kept + (if up { 1 } else { 0 })
+        return Wide { exp: r >> 63, mant: r }
+    }
+    let up = half && (sticky || m & 1 == 1)
+    let r = m + (if up { 1 } else { 0 })
+    let carried = up && r == 0
+    let biased = e - MIN_EXP + 1 + (if carried { 1 } else { 0 })
+    if biased >= INF_EXP.to_i64() { return INFINITY }
+    Wide { exp: biased.to_u64(), mant: if carried { 0x8000_0000_0000_0000 } else { r } }
+}
+
+/// Rounds a big integer times `2^exp`.
+priv fn round_big(n: std.bigint.BigInt, exp: i64, sticky: bool) -> Wide {
+    let bits = n.bit_len()
+    if bits <= 64 { return round64(n.to_u64_wrapping(), exp, false, sticky) }
+    let drop = bits - 64
+    let top = n.shr(drop)
+    let rest = n.sub(top.shl(drop))
+    let half_point = std.bigint.BigInt.one().shl(drop - 1)
+    let order = rest.cmp(half_point)
+    let half = order != .Less
+    let more = sticky || (if half { order == .Greater } else { !rest.is_zero() })
+    round64(top.to_u64_wrapping(), exp + drop.to_i64(), half, more)
+}
+
+/// `digits * 10^exp` when both fit the exact fast path: a 64-bit power of five.
+@overflow(wrap)
+priv fn small_decimal(digits: u64, exp: i64) -> Wide {
+    let n: u64 = if exp < 0 { (-exp).to_u64() } else { exp.to_u64() }
+    let five: u64 = 1
+    for _ in 0..n { five *= 5 }
+    if exp >= 0 {
+        let w = std.u64.mul_wide(digits, five)
+        if w.hi == 0 { return round64(w.lo, exp, false, false) }
+        let lead = w.hi.leading_zeros()
+        let m = if lead == 0 { w.hi } else { (w.hi << lead) | (w.lo >> (64 - lead)) }
+        let rest = w.lo << lead
+        let half = rest >> 63 == 1
+        return round64(m, exp + 64 - lead.to_i64(), half, rest << 1 != 0)
+    }
+    let dl = digits.leading_zeros()
+    let fl = five.leading_zeros()
+    let d = five << fl
+    let n0 = digits << dl
+    // Keep the quotient under 2^64 and at least 2^63.
+    let shift: u64 = if n0 >= d { 1 } else { 0 }
+    let wide = std.u64.Wide { hi: n0 >> shift, lo: if shift == 1 { n0 << 63 } else { 0 } }
+    let (q, r) = std.u64.div_rem_wide(wide, d) ?? (0, 0)
+    let e = exp - 64 + shift.to_i64() + fl.to_i64() - dl.to_i64()
+    let half = r >= d - r
+    round64(q, e, half, if half { r != d - r } else { r != 0 })
+}
+
+/// Digits `d[from..to]`, less any punctuation, times `10^exp`.
+priv fn big_decimal(digits: str, exp: i64) -> Wide {
+    let ten = std.bigint.BigInt.from_u64(10)
+    let n = std.bigint.BigInt.parse(digits) ?? std.bigint.BigInt.zero()
+    if n.is_zero() { return ZERO }
+    if exp >= 0 {
+        return round_big(n.mul(ten.pow(exp.to_u32())), 0, false)
+    }
+    let den = ten.pow((-exp).to_u32())
+    let want = den.bit_len() + 66
+    let have = n.bit_len()
+    let up: u64 = if want > have { want - have } else { 0 }
+    let (q, r) = n.shl(up).div_rem(den) ?? (std.bigint.BigInt.zero(), std.bigint.BigInt.zero())
+    round_big(q, -up.to_i64(), !r.is_zero())
+}
+
+@inline
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// A signed exponent at `d[at..to]`, clamped, or `.None` if there are no digits.
+priv fn exponent(d: [u8], at: u64, to: u64) -> Option<i64> {
+    let i = at
+    let negative = i < to && d[i] == '-'
+    if i < to && (d[i] == '-' || d[i] == '+') { i += 1 }
+    if i >= to || !is_digit(d[i]) { return .None }
+    let v: i64 = 0
+    while i < to && is_digit(d[i]) {
+        if v < 1_000_000_000_000 { v = v * 10 + (d[i] - '0').to_i64() }
+        i += 1
+    }
+    .Some(if negative { -v } else { v })
+}
+
+priv fn hex_value(c: u8) -> u64 {
+    if is_digit(c) { return (c - '0').to_u64() }
+    let l = c | 0x20
+    if l >= 'a' && l <= 'f' { (l - 'a').to_u64() + 10 } else { 16 }
+}
+
+/// `0x` has been read. `.None` when no hex digit follows, which leaves just the `0`.
+priv fn hex(d: [u8], from: u64, to: u64, point: u64) -> Option<Wide> {
+    let i = from
+    let mant: u64 = 0
+    let exp: i64 = 0
+    let any = false
+    let half = false
+    let sticky = false
+    let full = false
+    let fraction = false
+    while i < to {
+        if !fraction && d[i].to_u64() == point {
+            fraction = true
+            i += 1
+            continue
+        }
+        let v = hex_value(d[i])
+        if v > 15 { break }
+        any = true
+        if !full {
+            if mant >> 60 == 0 {
+                mant = (mant << 4) | v
+                if fraction { exp -= 4 }
+            } else {
+                // Take the bits that still fit, then remember only how the rest compares to half.
+                let room = mant.leading_zeros()
+                let lost = 4 - room
+                mant = if room == 0 { mant } else { (mant << room) | (v >> lost) }
+                exp += lost.to_i64()
+                if fraction { exp -= 4 }
+                let rest = v & ((1 << lost) - 1)
+                half = rest >> (lost - 1) == 1
+                sticky = rest & ((1 << (lost - 1)) - 1) != 0
+                full = true
+            }
+        } else {
+            if v != 0 { sticky = true }
+            if !fraction { exp += 4 }
+        }
+        i += 1
+    }
+    if !any { return .None }
+    if mant == 0 { return .Some(ZERO) }
+    if i < to && (d[i] == 'p' || d[i] == 'P') {
+        if exponent(d, i + 1, to) is .Some(e) { exp += e }
+    }
+    if exp > 20000 { return .Some(INFINITY) }
+    if exp < -20000 - 64 { return .Some(ZERO) }
+    .Some(round64(mant, exp, half, sticky))
+}
+
+@overflow(wrap)
+priv fn decimal(d: [u8], from: u64, to: u64, point: u64) -> Option<Wide> {
+    let i = from
+    let digits: u64 = 0
+    let taken: u64 = 0
+    let total: u64 = 0
+    let exp: i64 = 0
+    let any = false
+    let long = false
+    let fraction = false
+    while i < to {
+        let c = d[i]
+        if is_digit(c) {
+            any = true
+            if total > 0 || c != '0' {
+                total += 1
+                if taken < 19 {
+                    digits = digits * 10 + (c - '0').to_u64()
+                    taken += 1
+                    if fraction { exp -= 1 }
+                } else {
+                    if c != '0' { long = true }
+                    if !fraction { exp += 1 }
+                }
+            } else if fraction { exp -= 1 }
+        } else if !fraction && c.to_u64() == point { fraction = true } else { break }
+        i += 1
+    }
+    if !any { return .None }
+    let end = i
+    let shift: i64 = 0
+    if i < to && (d[i] == 'e' || d[i] == 'E') { shift = exponent(d, i + 1, to) ?? 0 }
+    if digits == 0 { return .Some(ZERO) }
+    exp += shift
+    // The value is below 10^(taken + exp) and at least a tenth of it.
+    let top = taken.to_i64() + exp
+    if top > 4934 { return .Some(INFINITY) }
+    if top < -4951 { return .Some(ZERO) }
+    if !long && exp >= -27 && exp <= 27 { return .Some(small_decimal(digits, exp)) }
+    let text = ""
+    if !long {
+        text.push_u64(digits)
+        return .Some(big_decimal(text, exp))
+    }
+    let bytes = std.bytes.Bytes.new()
+    for c in d[from..end] {
+        if !is_digit(c) || (bytes.is_empty() && c == '0') { continue }
+        if bytes.len() == MAX_DIGITS {
+            bytes.push_byte('1')
+            break
+        }
+        bytes.push_byte(c)
+    }
+    exp -= bytes.len().to_i64() - taken.to_i64()
+    .Some(big_decimal(bytes.to_str() ?? "0", exp))
+}
+
+@inline
+priv fn is_space(c: u8) -> bool { c == ' ' || (c >= '\t' && c <= '\r') }
+
+priv fn parse(d: [u8], from: u64, to: u64, point: u64) -> Parsed {
+    let i = from
+    while i < to && is_space(d[i]) { i += 1 }
+    let negative = i < to && d[i] == '-'
+    if i < to && (d[i] == '-' || d[i] == '+') { i += 1 }
+    if i >= to { return TEXT }
+    let c = d[i] | 0x20
+    if to - i >= 3 && c == 'i' && std.bytes.eq_ignore_ascii_case(d, i, i + 3, "inf") {
+        return Parsed { class: NUMBER, negative, value: INFINITY }
+    }
+    if to - i >= 3 && c == 'n' && std.bytes.eq_ignore_ascii_case(d, i, i + 3, "nan") {
+        return Parsed { class: if negative { NEGATIVE_NAN } else { POSITIVE_NAN }, negative, value: ZERO }
+    }
+    if d[i] == '0' && i + 1 < to && (d[i + 1] | 0x20) == 'x' {
+        return Parsed { class: NUMBER, negative, value: hex(d, i + 2, to, point) ?? ZERO }
+    }
+    match decimal(d, i, to, point) {
+        .Some(value) => Parsed { class: NUMBER, negative, value }
+        .None => TEXT
+    }
+}
+
+/// Appends the bytes that order `d[from..to]` as a floating point number.
+pub fn encode(d: [u8], from: u64, to: u64, point: u64, mut out: std.bytes.Bytes) {
+    let p = parse(d, from, to, point)
+    out.push_byte(p.class)
+    if p.class != NUMBER { return }
+    let exp = p.value.exp
+    let mant = p.value.mant
+    // Both zeros are the same number.
+    if p.negative && mant != 0 {
+        out.push_u16_be((~exp & 0x7FFF).to_u16())
+        out.push_u64_be(~mant)
+    } else {
+        out.push_u16_be((exp | 0x8000).to_u16())
+        out.push_u64_be(mant)
+    }
+}

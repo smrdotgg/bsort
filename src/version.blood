@@ -1,0 +1,78 @@
+/// `-V`: version strings as order-preserving bytes.
+///
+/// GNU compares versions as alternating runs of non-digits and digits. Every non-digit byte maps
+/// to one code, `~` lowest, then the end of a run, then letters, then everything else. A digit
+/// run is its length and its digits without leading zeros. The code for the end of a run also ends
+/// the string, because a string that has run out keeps comparing like an empty run would.
+namespace bsort.version
+
+const TILDE: u8 = 1
+const RUN_END: u8 = 2
+
+@inline
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+@inline
+priv fn is_alpha(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+
+/// Letters take codes 3 to 54, and the 193 other bytes the codes after them, each in byte order.
+@overflow(wrap)
+priv fn code(c: u8) -> u8 {
+    if c == '~' { return TILDE }
+    if c >= 'A' && c <= 'Z' { return 3 + (c - 'A') }
+    if c >= 'a' && c <= 'z' { return 29 + (c - 'a') }
+    let below: u8 = 0
+    if c > '9' { below += 10 }
+    if c > 'Z' { below += 26 }
+    if c > 'z' { below += 26 }
+    if c > '~' { below += 1 }
+    55 + (c - below)
+}
+
+/// Where the file suffix `(\.[A-Za-z~][A-Za-z0-9~]*)*$` starts. It never covers all of `d`.
+priv fn suffix_start(d: [u8]) -> u64 {
+    let cut = d.len()
+    loop {
+        let i = cut
+        while i > 0 && (is_alpha(d[i - 1]) || is_digit(d[i - 1]) || d[i - 1] == '~') { i -= 1 }
+        if i < 2 || i == cut || d[i - 1] != '.' || is_digit(d[i]) { break cut }
+        cut = i - 1
+    }
+}
+
+priv fn encode_runs(d: [u8], mut out: std.bytes.Bytes) {
+    let i: u64 = 0
+    let n = d.len()
+    while i < n {
+        while i < n && !is_digit(d[i]) {
+            out.push_byte(code(d[i]))
+            i += 1
+        }
+        out.push_byte(RUN_END)
+        while i < n && d[i] == '0' { i += 1 }
+        let start = i
+        while i < n && is_digit(d[i]) { i += 1 }
+        let len = i - start
+        if len < 255 { out.push_byte(len.to_u8()) } else {
+            out.push_byte(255)
+            out.push_u64_be(len)
+        }
+        out.push_bytes(d[start..i])
+    }
+    out.push_byte(RUN_END)
+}
+
+/// Appends the bytes that order `d` as a version.
+pub fn encode(d: [u8], mut out: std.bytes.Bytes) {
+    let n = d.len()
+    if n == 0 { out.push_byte(0); return }
+    if d[0] == '.' {
+        if n == 1 { out.push_byte(1); return }
+        if n == 2 && d[1] == '.' { out.push_byte(2); return }
+        out.push_byte(3)
+    } else {
+        out.push_byte(4)
+    }
+    encode_runs(d[0..suffix_start(d)], mut out)
+    encode_runs(d, mut out)
+}

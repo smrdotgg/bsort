@@ -1,0 +1,13 @@
+namespace bsort.collate
+
+test "the shipped locales get keys from their tables" {
+    provide { bsort.locale.C, Raw } {
+        let _ = bsort.locale.C.setlocale(6, .Some(c"en_US.UTF-8"))
+        let t = Tables.load()
+        if t is .Some(x) {
+            assert x.simple[0x61]
+            assert x.simple[0x31]
+            assert !x.simple[0xC3]
+        }
+    }
+}

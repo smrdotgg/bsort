@@ -1,0 +1,192 @@
+/// Messages for things that go wrong, and the quoting GNU tools use in them.
+namespace bsort.fault
+
+priv struct Line { text: str, named: bool }
+
+/// Why the run ends early. Printed as it is, one line per entry.
+pub struct Fault { priv lines: Vec<Line>, pub code: u8 }
+
+/// The exit code for trouble. Out-of-order input with `-c` exits with 1.
+pub const TROUBLE: u8 = 2
+
+pub fn Fault.new(move text: str) -> Fault { Fault { lines: [Line { text, named: true }], code: TROUBLE } }
+
+/// Adds a line that starts with the program's name.
+pub fn Fault.also(move f: Fault, move text: str) -> Fault {
+    f.lines.push(Line { text, named: true })
+    f
+}
+
+/// Adds a bare line.
+pub fn Fault.plain(move f: Fault, move text: str) -> Fault {
+    f.lines.push(Line { text, named: false })
+    f
+}
+
+/// Points at `--help`.
+pub fn Fault.help(move f: Fault, program: [u8]) -> Fault {
+    f.plain("Try '${text_of(program)} --help' for more information.")
+}
+
+pub fn Fault.exit(move f: Fault, code: u8) -> Fault {
+    f.code = code
+    f
+}
+
+/// An operation on a named file that failed.
+pub fn Fault.io(what: str, name: str, e: std.os.Errno) -> Fault { Fault.new("$what: $name: ${e.message()}") }
+
+pub fn Fault.print(f: Fault, program: [u8]) needs { std.os.Libc } {
+    let out = std.bytes.Bytes.new()
+    for l in f.lines {
+        if l.named {
+            out.push_bytes(program)
+            out.push_str(": ")
+        }
+        out.push_str(l.text)
+        out.push_byte('\n')
+    }
+    std.os.write_stderr(out.view_of())
+}
+
+/// Bytes as text, whatever they are.
+pub fn text_of(b: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(b)
+    out.into_str_lossy()
+}
+
+/// How long the printable character at `d[i]` is, or 0 if a terminal can't show it.
+priv fn printable(d: [u8], i: u64, utf8: bool) -> u64 {
+    let c = d[i]
+    if c < 0x80 { return if c >= ' ' && c != 0x7F { 1 } else { 0 } }
+    if !utf8 { return 0 }
+    match try { std.bytes.decode_utf8_at(d, i)? } {
+        // U+0080 to U+009F are control characters.
+        .Ok(x) => if c == 0xC2 && d[i + 1] < 0xA0 { 0 } else { x.len }
+        .Err(_) => 0
+    }
+}
+
+priv fn push_escaped(mut out: std.bytes.Bytes, c: u8) {
+    let short: u8 = match c {
+        7 => 'a'
+        8 => 'b'
+        9 => 't'
+        10 => 'n'
+        11 => 'v'
+        12 => 'f'
+        13 => 'r'
+        _ => 0
+    }
+    out.push_byte('\\')
+    if short != 0 {
+        out.push_byte(short)
+        return
+    }
+    out.push_byte('0' + (c >> 6))
+    out.push_byte('0' + ((c >> 3) & 7))
+    out.push_byte('0' + (c & 7))
+}
+
+/// An option's argument, quoted the way the locale does it.
+pub fn quote(d: [u8], utf8: bool) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str(if utf8 { "\u{2018}" } else { "'" })
+    let i: u64 = 0
+    while i < d.len() {
+        let n = printable(d, i, utf8)
+        if n == 0 {
+            push_escaped(mut out, d[i])
+            i += 1
+            continue
+        }
+        if d[i] == '\\' || (d[i] == '\'' && !utf8) || std.bytes.starts_with(d[i..], std.bytes.of_str("\u{2019}")) { out.push_byte('\\') }
+        out.push_bytes(d[i..i + n])
+        i += n
+    }
+    out.push_str(if utf8 { "\u{2019}" } else { "'" })
+    out.into_str_lossy()
+}
+
+/// A file name that a shell reads back as the same name, always in quotes.
+pub fn quote_name(d: [u8], utf8: bool) -> str { shell(d, utf8, true) }
+
+/// A file name, in quotes only if a shell or a reader needs them.
+pub fn name(d: [u8], utf8: bool) -> str { shell(d, utf8, false) }
+
+priv fn shell(d: [u8], utf8: bool, always: bool) -> str {
+    let need = always || d.is_empty() || (d.len() == 1 && (d[0] == '{' || d[0] == '}'))
+    // Double quotes read better around an apostrophe, if nothing inside means something to them.
+    let apostrophe = false
+    let tame = true
+    let i: u64 = 0
+    while i < d.len() {
+        let n = printable(d, i, utf8)
+        if n == 0 {
+            need = true
+            tame = false
+        } else {
+            match d[i] {
+                '\'' => {
+                    need = true
+                    apostrophe = true
+                }
+                ' ' | ':' => need = true
+                '#' | '~' => if i == 0 { need = true }
+                '!' | '"' | '$' | '&' | '(' | ')' | '*' | ';' | '<' | '=' | '>' | '[' | '^' | '`' | '|' | '\\' | '?' => {
+                    need = true
+                    tame = false
+                }
+                _ => ()
+            }
+        }
+        i += std.num.max(n, 1)
+    }
+    if !need { return text_of(d) }
+    let out = std.bytes.Bytes.new()
+    if apostrophe && tame {
+        out.push_byte('"')
+        out.push_bytes(d)
+        out.push_byte('"')
+        return out.into_str_lossy()
+    }
+    out.push_byte('\'')
+    let escaping = false
+    i = 0
+    while i < d.len() {
+        let n = printable(d, i, utf8)
+        if n == 0 {
+            if !escaping { out.push_str("'$$'") }
+            escaping = true
+            push_escaped(mut out, d[i])
+            i += 1
+            continue
+        }
+        if escaping { out.push_str("''") }
+        escaping = false
+        if d[i] == '\'' { out.push_str("'\\''") } else { out.push_bytes(d[i..i + n]) }
+        i += n
+    }
+    out.push_byte('\'')
+    out.into_str_lossy()
+}
+
+test "names are quoted only when they need it" {
+    assert name("plain-1.txt", false) == "plain-1.txt"
+    assert name("no such", false) == "'no such'"
+    assert name("it's", false) == "\"it's\""
+    assert name("new\nline", false) == "'new'$$'\\n''line'"
+    assert name("t\tab \"q'", false) == "'t'$$'\\t''ab \"q'\\'''"
+    assert name("\u{e9}", false) == "''$$'\\303\\251'"
+    assert name("\u{e9}", true) == "\u{e9}"
+    assert name("x~", false) == "x~"
+    assert name("~x", false) == "'~x'"
+    assert quote_name("x", false) == "'x'"
+}
+
+test "arguments are quoted the way the locale does" {
+    assert quote("it's", false) == "'it\\'s'"
+    assert quote("a\\b\u{1}", false) == "'a\\\\b\\001'"
+    assert quote("ab", true) == "\u{2018}ab\u{2019}"
+}

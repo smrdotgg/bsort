@@ -1,0 +1,58 @@
+/// `sort`, for text files of any size.
+namespace bsort
+
+const HELP: str = "help"
+
+/// Bytes of argument `i`.
+priv fn arguments() -> Vec<std.bytes.Bytes> needs { std.sys.Env } {
+    let out: Vec<std.bytes.Bytes> = []
+    let i: u64 = 0
+    while std.sys.Env.arg_bytes(i) is .Some(a) {
+        out.push(a)
+        i += 1
+    }
+    out
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemEnv, std.sys.SystemProcess, std.os.Libc, std.tasks.PoolTasks, bsort.locale.C, bsort.collate.Raw, bsort.memory.Conf } {
+        let program = std.sys.Env.arg0_bytes() ?? std.bytes.Bytes.new()
+        match try { run(program)? } {
+            .Ok(code) => code
+            .Err(f) => {
+                f.print(program.view_of())
+                f.code
+            }
+        }
+    }
+}
+
+/// Runs the command line and returns the exit code.
+priv fn run(program: std.bytes.Bytes) -> u8 needs { std.os.Libc, std.tasks.Tasks, std.sys.Env, std.sys.Process, bsort.locale.C, bsort.collate.Raw, bsort.memory.Conf } fails { bsort.fault.Fault } {
+    let locale = bsort.locale.Locale.from_env() ?? bsort.locale.Locale.c()
+    match bsort.cli.read(program, arguments(), move locale)? {
+        .Help => {
+            let _ = try { std.os.write_raw_all(1, HELP)? }
+            0
+        }
+        .Version => {
+            let _ = try { std.os.write_raw_all(1, "bsort 0.1.0\n")? }
+            0
+        }
+        .Sort { options } => sort(options)?
+    }
+}
+
+priv fn sort(o: bsort.cli.Options) -> u8 needs { std.os.Libc, std.tasks.Tasks, bsort.locale.C, bsort.memory.Conf } fails { bsort.fault.Fault } {
+    let budget = o.memory ?? bsort.memory.available() / 10 * 6
+    let workers = std.num.min(o.workers ?? std.u64.MAX, std.tasks.Tasks.width())
+    let r = bsort.input.Reader.new(o.files, o.plan.delim, o.plan.locale.utf8)
+    let size = r.size() ?? budget
+    let b = bsort.input.Batch.new(std.num.min(size, budget) + 64)
+    r.fill(mut b, budget)?
+    let sink = bsort.sink.Sink { raw: 1 }
+    match try { bsort.engine.sort(o.plan, b.data.view_of(), b.used, b.lines, workers, move sink)? } {
+        .Ok(_) => 0
+        .Err(e) => return fail bsort.fault.Fault.io("write failed", "'standard output'", e)
+    }
+}

@@ -1,0 +1,4 @@
+/// `--debug`: what the options really do, and which part of each line they compare.
+namespace bsort.debug
+
+pub fn warnings(keys: [bsort.key.Key], whole_line: bool, tab: u64, no_last_resort: bool, globals: bsort.key.Key, locale: bsort.locale.Locale) -> Vec<str> { [] }

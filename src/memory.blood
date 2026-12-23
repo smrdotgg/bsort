@@ -1,0 +1,43 @@
+/// How much memory there is to use.
+namespace bsort.memory
+
+/// The number after `name` in a `/proc/meminfo`-like text, in bytes.
+priv fn kilobytes(d: [u8], name: str) -> Option<u64> {
+    let at = std.bytes.find(d, 0, d.len(), name)
+    if at == d.len() { return .None }
+    let i = at + name.len()
+    while i < d.len() && d[i] == ' ' { i += 1 }
+    .Some(number(d[i..])? * 1024)
+}
+
+priv fn read_small(path: str) -> std.bytes.Bytes needs { std.os.Libc } {
+    let out = std.bytes.Bytes.new()
+    let _ = try { std.os.read_file(path, mut out)? }
+    out
+}
+
+pub shareable extern service Conf {
+    fn sysconf(name: i32) -> i64 = "sysconf";
+}
+
+/// All of the machine's memory, in bytes.
+pub fn physical() -> u64 needs { Conf } {
+    let mac = std.os.target() is .MacOs
+    let pages = Conf.sysconf(if mac { 200 } else { 85 })
+    let size = Conf.sysconf(if mac { 29 } else { 30 })
+    if pages <= 0 || size <= 0 { 1 << 30 } else { pages.to_u64() * size.to_u64() }
+}
+
+/// What can be had without pushing anything out, or without outgrowing the container.
+pub fn available() -> u64 needs { std.os.Libc, Conf } {
+    let free = kilobytes(read_small("/proc/meminfo").view_of(), "MemAvailable:") ?? physical() / 2
+    let limit = number(read_small("/sys/fs/cgroup/memory.max").view_of()) ?? std.u64.MAX
+    let used = number(read_small("/sys/fs/cgroup/memory.current").view_of()) ?? 0
+    std.num.min(free, if limit > used { limit - used } else { limit / 8 })
+}
+
+priv fn number(d: [u8]) -> Option<u64> {
+    let at: u64 = 0
+    let n: Option<u64> = try { std.bytes.parse_u64(d, 10, mut at)? }
+    n
+}

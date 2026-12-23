@@ -1,0 +1,368 @@
+/// The 16-byte records that move while the text stays put, and the sort that orders them.
+namespace bsort.record
+
+/// Eight key bytes, big end first, and where the line is.
+@derive(Copy)
+pub struct Rec { pub key: u64, pub loc: u64 }
+
+pub const ZERO: Rec = Rec { key: 0, loc: 0 }
+/// Marks a record that `-u` dropped.
+pub const DROPPED: u64 = std.u64.MAX
+
+/// A location packs an offset over a length. Offsets grow with input order, so comparing two
+/// locations compares the lines' positions. A length that doesn't fit saturates, and the line's
+/// delimiter is found again on demand.
+pub const LEN_BITS: u64 = 24
+pub const LEN_MAX: u64 = 0xFF_FFFF
+
+/// Readable bytes past the end of any text, so wide loads near a line's end stay in bounds.
+pub const PAD: u64 = 64
+
+@inline(always) @overflow(wrap)
+pub fn locate(from: u64, to: u64) -> u64 {
+    let len = to - from
+    (from << LEN_BITS) | (if len < LEN_MAX { len } else { LEN_MAX })
+}
+
+@inline(always)
+pub fn start_of(loc: u64) -> u64 { loc >> LEN_BITS }
+
+/// Where the line at `loc` ends: at its delimiter.
+@inline(always) @overflow(wrap)
+pub fn end_of(d: [u8], delim: u8, loc: u64) -> u64 {
+    let len = loc & LEN_MAX
+    let from = loc >> LEN_BITS
+    if len < LEN_MAX { from + len } else { far_end(d, delim, from + len) }
+}
+
+@cold
+priv fn far_end(d: [u8], delim: u8, at: u64) -> u64 { std.bytes.find_byte(d, at, d.len(), delim) }
+
+/// The bytes `d[at..end]`, at most eight, big end first and padded with zeros.
+@inline(always) @overflow(wrap)
+pub fn chunk(d: [u8], at: u64, end: u64) -> u64 {
+    if at >= end { return 0 }
+    let w = std.bytes.load_u64_le(d, at).swap_bytes()
+    let n = end - at
+    if n >= 8 { w } else { w & ~(std.u64.MAX >> (n * 8)) }
+}
+
+/// Strings that records point into.
+pub trait Strings {
+    fn chunk(s: Self, loc: u64, depth: u64) -> u64
+    fn len(s: Self, loc: u64) -> u64
+    /// How many bytes from `depth` on two strings share.
+    fn shared(s: Self, a: u64, b: u64, depth: u64) -> u64
+    /// Orders strings that are equal. Zero for all if nothing can tell them apart.
+    fn rank(s: Self, loc: u64) -> u64
+}
+
+/// The lines themselves.
+@derive(Copy)
+pub struct Lines { pub d: [u8], pub delim: u8 }
+
+pub impl Strings for Lines {
+    @inline(always) @overflow(wrap)
+    fn chunk(s: Lines, loc: u64, depth: u64) -> u64 { chunk(s.d, start_of(loc) + depth, end_of(s.d, s.delim, loc)) }
+    @inline(always) @overflow(wrap)
+    fn len(s: Lines, loc: u64) -> u64 { end_of(s.d, s.delim, loc) - start_of(loc) }
+    fn shared(s: Lines, a: u64, b: u64, depth: u64) -> u64 {
+        std.bytes.common_prefix_len(
+            s.d[start_of(a) + depth..end_of(s.d, s.delim, a)],
+            s.d[start_of(b) + depth..end_of(s.d, s.delim, b)],
+        )
+    }
+    @inline(always)
+    fn rank(s: Lines, loc: u64) -> u64 { 0 }
+}
+
+/// Where a normal key sits among the encoded keys, and its line.
+@derive(Copy)
+pub struct Ref { pub at: u64, pub len: u64, pub line: u64 }
+
+/// Encoded normal keys. A location is an index into `refs`. With `tail`, each key goes on into its
+/// line.
+@derive(Copy)
+pub struct Keys { pub keys: [u8], pub refs: [Ref], pub d: [u8], pub delim: u8, pub tail: bool }
+
+pub impl Strings for Keys {
+    @overflow(wrap)
+    fn chunk(s: Keys, loc: u64, depth: u64) -> u64 {
+        let r = s.refs[loc]
+        let head = chunk(s.keys, r.at + depth, r.at + r.len)
+        if !s.tail || depth + 8 <= r.len { return head }
+        let from = start_of(r.line)
+        let end = end_of(s.d, s.delim, r.line)
+        if depth >= r.len { return chunk(s.d, from + (depth - r.len), end) }
+        head | (chunk(s.d, from, end) >> ((r.len - depth) * 8))
+    }
+    @overflow(wrap)
+    fn len(s: Keys, loc: u64) -> u64 {
+        let r = s.refs[loc]
+        if s.tail { r.len + (end_of(s.d, s.delim, r.line) - start_of(r.line)) } else { r.len }
+    }
+    @overflow(wrap)
+    fn shared(s: Keys, a: u64, b: u64, depth: u64) -> u64 {
+        let x = s.refs[a]
+        let y = s.refs[b]
+        let done: u64 = 0
+        if depth < x.len && depth < y.len {
+            done = std.bytes.common_prefix_len(s.keys[x.at + depth..x.at + x.len], s.keys[y.at + depth..y.at + y.len])
+            // Keys are never prefixes of each other, so a shared end is a shared key.
+            if !s.tail || depth + done < x.len || depth + done < y.len { return done }
+        }
+        if !s.tail { return 0 }
+        let skip = depth + done - x.len
+        done + std.bytes.common_prefix_len(
+            s.d[start_of(x.line) + skip..end_of(s.d, s.delim, x.line)],
+            s.d[start_of(y.line) + skip..end_of(s.d, s.delim, y.line)],
+        )
+    }
+    @inline
+    fn rank(s: Keys, loc: u64) -> u64 { s.refs[loc].line }
+}
+
+const SMALL: u64 = 20
+
+@overflow(wrap)
+priv fn insertion(mut a: [Rec]) {
+    let n = a.len()
+    let i: u64 = 1
+    while i < n {
+        let x = a[i]
+        let j = i
+        while j > 0 && x.key < a[j - 1].key {
+            a[j] = a[j - 1]
+            j -= 1
+        }
+        a[j] = x
+        i += 1
+    }
+}
+
+@inline(always)
+priv fn median(a: u64, b: u64, c: u64) -> u64 {
+    let lo = if a < b { a } else { b }
+    let hi = if a < b { b } else { a }
+    if c < lo { lo } else if c > hi { hi } else { c }
+}
+
+@overflow(wrap)
+priv fn pivot(a: [Rec]) -> u64 {
+    let n = a.len()
+    let h = n / 2
+    if n < 200 { return median(a[1].key, a[h].key, a[n - 2].key) }
+    let e = n / 8
+    median(
+        median(a[1].key, a[e].key, a[2 * e].key),
+        median(a[h - e].key, a[h].key, a[h + e].key),
+        median(a[n - 2 * e].key, a[n - e].key, a[n - 2].key),
+    )
+}
+
+/// Moves keys below `p` to the front without branching on them, and returns how many there are.
+@overflow(wrap)
+priv fn split_below(mut a: [Rec], p: u64) -> u64 {
+    let n = a.len()
+    let l: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        let x = a[i]
+        a[i] = a[l]
+        a[l] = x
+        l += if x.key < p { 1 } else { 0 }
+        i += 1
+    }
+    l
+}
+
+@overflow(wrap)
+priv fn split_through(mut a: [Rec], p: u64) -> u64 {
+    let n = a.len()
+    let l: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        let x = a[i]
+        a[i] = a[l]
+        a[l] = x
+        l += if x.key <= p { 1 } else { 0 }
+        i += 1
+    }
+    l
+}
+
+@overflow(wrap)
+priv fn sift(mut a: [Rec], from: u64, n: u64) {
+    let i = from
+    let x = a[i]
+    loop {
+        let c = 2 * i + 1
+        if c >= n { break }
+        if c + 1 < n && a[c + 1].key > a[c].key { c += 1 }
+        if a[c].key <= x.key { break }
+        a[i] = a[c]
+        i = c
+    }
+    a[i] = x
+}
+
+/// The way out when an adversary keeps defeating the pivots.
+@overflow(wrap)
+priv fn heap(mut a: [Rec]) {
+    let n = a.len()
+    let i = n / 2
+    while i > 0 {
+        i -= 1
+        sift(mut a, i, n)
+    }
+    let end = n
+    while end > 1 {
+        end -= 1
+        let x = a[0]
+        a[0] = a[end]
+        a[end] = x
+        sift(mut a, 0, end)
+    }
+}
+
+@overflow(wrap)
+priv fn quick(mut a: [Rec], tries: u64) {
+    let n = a.len()
+    if n <= SMALL {
+        insertion(mut a)
+        return
+    }
+    if tries == 0 {
+        heap(mut a)
+        return
+    }
+    let p = pivot(a)
+    let k = split_below(mut a, p)
+    if k == 0 {
+        // The pivot is the least key, so everything equal to it is done.
+        let e = split_through(mut a, p)
+        quick(mut a[e..n], tries - 1)
+        return
+    }
+    quick(mut a[0..k], tries - 1)
+    quick(mut a[k..n], tries - 1)
+}
+
+/// Orders records by `key` alone. Equal keys end up in any order.
+pub fn sort_keys(mut a: [Rec]) {
+    quick(mut a, 2 * (64 - a.len().leading_zeros()))
+}
+
+/// Whether string `a` belongs after `b`, given that they share `depth` bytes.
+@overflow(wrap)
+priv fn is_after<S: Strings>(s: S, a: u64, b: u64, depth: u64) -> bool {
+    let at = depth
+    let la = s.len(a)
+    let lb = s.len(b)
+    loop {
+        let x = s.chunk(a, at)
+        let y = s.chunk(b, at)
+        if x != y { return x > y }
+        at += 8
+        if at >= la || at >= lb { break }
+    }
+    if la != lb { return la > lb }
+    s.rank(a) > s.rank(b)
+}
+
+/// Orders equal strings by rank.
+priv fn sort_rank<S: Strings>(s: S, mut a: [Rec]) {
+    let ranked = false
+    for r in mut a {
+        r.key = s.rank(r.loc)
+        if r.key != 0 { ranked = true }
+    }
+    if ranked { sort_keys(mut a) }
+}
+
+/// Orders strings known to share `from` bytes, or all of themselves if they are shorter.
+@overflow(wrap)
+pub fn sort_strings<S: Strings>(s: S, mut a: [Rec], from: u64) {
+    let n = a.len()
+    if n < 2 { return }
+    if n <= 12 {
+        let i: u64 = 1
+        while i < n {
+            let x = a[i]
+            let j = i
+            while j > 0 && is_after(s, a[j - 1].loc, x.loc, from) {
+                a[j] = a[j - 1]
+                j -= 1
+            }
+            a[j] = x
+            i += 1
+        }
+        return
+    }
+    // Strings that end here differ from each other only by NULs, so length orders them.
+    let l: u64 = 0
+    for i in 0..n {
+        let x = a[i]
+        let len = s.len(x.loc)
+        if len <= from {
+            a[i] = a[l]
+            a[l] = Rec { key: len, loc: x.loc }
+            l += 1
+        }
+    }
+    if l > 0 {
+        sort_keys(mut a[0..l])
+        let i: u64 = 0
+        while i < l {
+            let j = i + 1
+            while j < l && a[j].key == a[i].key { j += 1 }
+            sort_rank(s, mut a[i..j])
+            i = j
+        }
+    }
+    if n - l < 2 { return }
+    // Skip whatever the rest still share.
+    let first = a[l].loc
+    let share = s.len(first) - from
+    for i in l + 1..n {
+        if share == 0 { break }
+        share = std.num.min(share, s.shared(first, a[i].loc, from))
+    }
+    let depth = from + share
+    let e = l
+    for i in l..n {
+        let x = a[i]
+        if s.len(x.loc) == depth {
+            a[i] = a[e]
+            a[e] = x
+            e += 1
+        } else { a[i].key = s.chunk(x.loc, depth) }
+    }
+    if e > l { sort_rank(s, mut a[l..e]) }
+    sort_keys(mut a[e..n])
+    sort_runs(s, mut a[e..n], depth + 8)
+}
+
+/// Orders each run of equal keys by the strings from `from` on.
+@overflow(wrap)
+pub fn sort_runs<S: Strings>(s: S, mut a: [Rec], from: u64) {
+    let n = a.len()
+    let i: u64 = 0
+    while i + 1 < n {
+        let k = a[i].key
+        if k != a[i + 1].key {
+            i += 1
+            continue
+        }
+        let j = i + 2
+        while j < n && a[j].key == k { j += 1 }
+        sort_strings(s, mut a[i..j], from)
+        i = j
+    }
+}
+
+/// Whether two strings are the same.
+pub fn same<S: Strings>(s: S, a: u64, b: u64) -> bool {
+    let n = s.len(a)
+    n == s.len(b) && s.shared(a, b, 0) == n
+}
