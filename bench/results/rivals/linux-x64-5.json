@@ -1,0 +1,246 @@
+{
+ "machine": {
+  "cpu": "Intel(R) Xeon(R) 6975P-C",
+  "cores": 4,
+  "memory": 16464277504,
+  "system": "Linux 7.0.0-1018-aws",
+  "gnu": "sort (GNU coreutils) 9.4",
+  "bsort": "bsort 0.2.0 (compatible with GNU coreutils 9.4)"
+ },
+ "scale": 1.0,
+ "runs": 5,
+ "cases": [
+  {
+   "name": "Words with many repeats",
+   "command": "sort words",
+   "locale": "C",
+   "gnu": {
+    "tool": "gnu",
+    "wall": 1.4393716019999943,
+    "fastest": 1.4174014750000197,
+    "slowest": 1.4786914870000487,
+    "cpu": 4.259899,
+    "memory": 1042276352
+   },
+   "bsort": {
+    "tool": "bsort",
+    "wall": 0.19575216900000214,
+    "fastest": 0.19089844199999106,
+    "slowest": 0.20039747699996724,
+    "cpu": 0.749979,
+    "memory": 280838144
+   },
+   "others": {
+    "blood-example": {
+     "tool": "blood-example",
+     "wall": 0.24687289700000292,
+     "fastest": 0.23716887199998382,
+     "slowest": 0.25136051600003384,
+     "cpu": 0.818762,
+     "memory": 401846272
+    },
+    "claude-rewrite": {
+     "tool": "claude-rewrite",
+     "wall": 0.5711084320000168,
+     "fastest": 0.555485071000021,
+     "slowest": 0.5921826039999587,
+     "cpu": 1.74605,
+     "memory": 403877888
+    },
+    "dogfish-0.1": {
+     "tool": "dogfish-0.1",
+     "wall": 0.7358942780000461,
+     "fastest": 0.6935676290000288,
+     "slowest": 0.74350976300002,
+     "cpu": 1.9349830000000001,
+     "memory": 243134464
+    },
+    "fcoreutils-0.22": {
+     "tool": "fcoreutils-0.22",
+     "wall": 0.6546265450000419,
+     "fastest": 0.6114359789999639,
+     "slowest": 0.6849725069999977,
+     "cpu": 0.8455459999999999,
+     "memory": 973078528
+    },
+    "gnu-9.12": {
+     "tool": "gnu-9.12",
+     "wall": 1.5055881209999598,
+     "fastest": 1.433831534000035,
+     "slowest": 1.5659712590000368,
+     "cpu": 4.426317999999999,
+     "memory": 1040863232
+    },
+    "gsort-0.6.1": {
+     "tool": "gsort-0.6.1",
+     "wall": 2.064778695999962,
+     "fastest": 1.9263670450000063,
+     "slowest": 2.0893604179999556,
+     "cpu": 4.626107,
+     "memory": 564211712
+    },
+    "rank-0.1": {
+     "tool": "rank-0.1",
+     "wall": 1.6590273009999805,
+     "fastest": 1.4221904990000098,
+     "slowest": 1.8512331850000123,
+     "cpu": 1.65861,
+     "memory": 560467968
+    },
+    "rust_sort-1.0.5": {
+     "tool": "rust_sort-1.0.5",
+     "wall": 1.1386192869999832,
+     "fastest": 1.1007561810000084,
+     "slowest": 1.1616516600000182,
+     "cpu": 3.164393,
+     "memory": 402001920
+    },
+    "uutils-0.13": {
+     "tool": "uutils-0.13",
+     "wall": 1.0305235920000086,
+     "fastest": 0.9851676209999596,
+     "slowest": 1.0694886169999904,
+     "cpu": 2.768567,
+     "memory": 323653632
+    },
+    "zsort": {
+     "tool": "zsort",
+     "wall": 0.8233279560000142,
+     "fastest": 0.800573643000007,
+     "slowest": 0.830269708000003,
+     "cpu": 1.6249369999999999,
+     "memory": 639463424
+    }
+   }
+  },
+  {
+   "name": "File sizes",
+   "command": "sort -h sizes",
+   "locale": "C",
+   "gnu": {
+    "tool": "gnu",
+    "wall": 1.1562255889999733,
+    "fastest": 1.150175288000014,
+    "slowest": 1.1604668909999987,
+    "cpu": 3.7565220000000004,
+    "memory": 438755328
+   },
+   "bsort": {
+    "tool": "bsort",
+    "wall": 0.0900800009999898,
+    "fastest": 0.08664093300001241,
+    "slowest": 0.09661355000002914,
+    "cpu": 0.344399,
+    "memory": 137232384
+   },
+   "others": {
+    "blood-example": {
+     "tool": "blood-example",
+     "wall": 0.12998316399989562,
+     "fastest": 0.12862305999999535,
+     "slowest": 0.13536763600006907,
+     "cpu": 0.352774,
+     "memory": 198451200
+    },
+    "claude-rewrite": {
+     "tool": "claude-rewrite",
+     "wall": 0.38820367899995745,
+     "fastest": 0.38317522200003395,
+     "slowest": 0.38912675799997487,
+     "cpu": 1.3246159999999998,
+     "memory": 247918592
+    },
+    "dogfish-0.1": {
+     "tool": "dogfish-0.1",
+     "wall": 1.0838886999999886,
+     "fastest": 1.0790722629999436,
+     "slowest": 1.1052489439999817,
+     "cpu": 3.5138000000000003,
+     "memory": 471379968
+    },
+    "fcoreutils-0.22": {
+     "tool": "fcoreutils-0.22",
+     "wall": 0.3095966449999423,
+     "fastest": 0.27822536700000455,
+     "slowest": 0.33360346500001015,
+     "cpu": 0.430626,
+     "memory": 387747840
+    },
+    "gnu-9.12": {
+     "tool": "gnu-9.12",
+     "wall": 1.2849320910000301,
+     "fastest": 1.2754363779999949,
+     "slowest": 1.293041052000035,
+     "cpu": 4.171579,
+     "memory": 437276672
+    },
+    "rank-0.1": {
+     "tool": "rank-0.1",
+     "wall": 1.8871881219999977,
+     "fastest": 1.8816578089999894,
+     "slowest": 1.8969836669999722,
+     "cpu": 1.886654,
+     "memory": 436916224
+    },
+    "uutils-0.13": {
+     "tool": "uutils-0.13",
+     "wall": 1.4508002570000826,
+     "fastest": 1.422688815000015,
+     "slowest": 1.478114546000029,
+     "cpu": 4.774966999999999,
+     "memory": 279998464
+    },
+    "gsort-0.6.1": "differs",
+    "rust_sort-1.0.5": "differs",
+    "zsort": "fails"
+   }
+  },
+  {
+   "name": "Count words, most frequent first",
+   "command": "sort words | uniq -c | sort -rn",
+   "locale": "en_US.UTF-8",
+   "gnu": {
+    "tool": "gnu",
+    "wall": 5.261621729000012,
+    "fastest": 5.154388293000011,
+    "slowest": 5.361159321000059,
+    "cpu": 16.393405,
+    "memory": 1042923520
+   },
+   "bsort": {
+    "tool": "bsort",
+    "wall": 0.5508642459999464,
+    "fastest": 0.5374204500000133,
+    "slowest": 0.5773143010000013,
+    "cpu": 2.013271,
+    "memory": 311119872
+   },
+   "others": {
+    "gnu-9.12": {
+     "tool": "gnu-9.12",
+     "wall": 5.650828507000028,
+     "fastest": 5.418335513999978,
+     "slowest": 5.827649025000028,
+     "cpu": 17.515895,
+     "memory": 1041412096
+    },
+    "rank-0.1": {
+     "tool": "rank-0.1",
+     "wall": 20.20976649499994,
+     "fastest": 19.670313136000004,
+     "slowest": 20.514103116,
+     "cpu": 20.593426,
+     "memory": 1775353856
+    },
+    "blood-example": "differs",
+    "claude-rewrite": "differs",
+    "dogfish-0.1": "differs",
+    "fcoreutils-0.22": "differs",
+    "gsort-0.6.1": "differs",
+    "rust_sort-1.0.5": "differs",
+    "uutils-0.13": "differs",
+    "zsort": "fails"
+   }
+  }
+ ]
+}

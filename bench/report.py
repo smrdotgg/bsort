@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Puts the results in bench/results/*.json, as written by bench.py, in charts and in the README.
+"""Puts the results in bench/results/*.json, as written by bench.py, in charts and in the README, and
+those in bench/results/rivals/*.json, one for each part, in a table there.
 
 usage: bench/report.py
 """
@@ -12,6 +13,20 @@ CHART = "linux-x64"
 SHOWN = [("Whole lines", "en_US.UTF-8"), ("Whole lines", "C"), ("Words with many repeats", "en_US.UTF-8"), ("Unique words", "en_US.UTF-8"),
          ("Numbers", "en_US.UTF-8"), ("File sizes", "C"), ("Version numbers", "C"), ("Table by city, then amount", "en_US.UTF-8"),
          ("Log by status, size, client", "en_US.UTF-8"), ("Count words, most frequent first", "en_US.UTF-8"), ("Whole lines, 100 MB of memory", "C")]
+# What the table of other programs shows: name, locale and heading.
+COMPARED = [("Whole lines", "C", "Lines"), ("Whole lines, one thread", "C", "Lines, one thread"), ("Whole lines, 100 MB of memory", "C", "Lines, 100 MB"),
+            ("Numbers", "C", "`-n`"), ("File sizes", "C", "`-h`"), ("Version numbers", "C", "`-V`"), ("Whole lines", "en_US.UTF-8", "Lines, en_US"),
+            ("Table by city, then amount", "en_US.UTF-8", "Two keys, en_US"), ("200 runs on three lines", "en_US.UTF-8", "Three lines, 200 runs")]
+RIVALS = {"blood-example": ("Blood's own example", "https://github.com/anomalyco/blood/tree/v0.0.19/apps/bsort"),
+          "gnu-9.12": ("GNU sort 9.12", "https://www.gnu.org/software/coreutils/"),
+          "uutils-0.13": ("uutils 0.13", "https://github.com/uutils/coreutils"),
+          "claude-rewrite": ("claude-rewrites-gnu-sort", "https://github.com/rockingshan/claude-rewrites-gnu-sort"),
+          "fcoreutils-0.22": ("fcoreutils 0.22", "https://crates.io/crates/fcoreutils"),
+          "rust_sort-1.0.5": ("gnu-sort 1.0.5", "https://crates.io/crates/gnu-sort"),
+          "dogfish-0.1": ("gnu-dogfish", "https://github.com/oddurs/gnu-dogfish"),
+          "gsort-0.6.1": ("gsort 0.6.1", "https://crates.io/crates/gsort"),
+          "rank-0.1": ("rank", "https://github.com/tenseleyFlow/rank"),
+          "zsort": ("zsort", "https://github.com/andrezaiats/zsort")}
 # Colors: surface, text, lesser text, line, GNU, bsort.
 MODES = {"light": ("#ffffff", "#191919", "#666666", "#e6e6e6", "#b3b3b3", "#257de0"),
          "dark": ("#0d1117", "#efefef", "#9c9c9c", "#2b3038", "#6b6b6b", "#338ced")}
@@ -60,6 +75,30 @@ def times(c, tool="wall"):
     return f"{c['gnu'][tool] / c['bsort'][tool]:.1f}×"
 
 
+def fill(text, name, lines):
+    """Replaces what is between two comments in the README."""
+    begin, end = f"<!-- {name}: bench/report.py -->\n", f"\n<!-- end of {name} -->"
+    head, rest = text.split(begin)
+    return head + begin + "\n".join(lines) + end + rest.split(end)[1]
+
+
+def compare(machine):
+    """A row for each program: how many times as long as bsort it takes."""
+    cases = {}
+    for p in glob.glob(os.path.join(HERE, "results", "rivals", machine + "-*.json")):
+        for c in json.load(open(p))["cases"]: cases[c["name"], c["locale"]] = c
+    lines = ["| | " + " | ".join(h for _, _, h in COMPARED) + " |", "|---|" + "---:|" * len(COMPARED)]
+    for name, (title, link) in RIVALS.items():
+        cells = []
+        for *key, _ in COMPARED:
+            c = cases[tuple(key)]
+            x = c["others"].get(name, "fails")
+            ratio = None if isinstance(x, str) else x["wall"] / c["bsort"]["wall"]
+            cells.append("✗" if ratio is None else f"**{ratio:.2f}×**" if ratio < 0.995 else f"{ratio:.1f}×")
+        lines.append(f"| [{title}]({link}) | " + " | ".join(cells) + " |")
+    return lines
+
+
 def main():
     results = {os.path.basename(p)[:-5]: json.load(open(p)) for p in sorted(glob.glob(os.path.join(HERE, "results", "*.json")))}
     find = lambda name, locale: next(c for c in results[CHART]["cases"] if (c["name"], c["locale"]) == (name, locale))
@@ -71,10 +110,9 @@ def main():
         options = command(c) if "|" in command(c) else command(c).removeprefix("sort").strip()
         cells = [times(x) for x in (results[n]["cases"][i] for n in order)]
         lines.append(f"| {c['name']} | {'`' + options.replace('|', chr(92) + '|') + '`' if options else ''} | {c['locale'].split('.')[0]} | " + " | ".join(cells) + " |")
-    text = open(README).read()
-    begin, end = "<!-- results: bench/report.py -->\n", "\n<!-- end of results -->"
-    head, rest = text.split(begin)
-    with open(README, "w") as f: f.write(head + begin + "\n".join(lines) + end + rest.split(end)[1])
+    text = fill(open(README).read(), "results", lines)
+    text = fill(text, "rivals", compare(CHART))
+    with open(README, "w") as f: f.write(text)
 
 
 main()

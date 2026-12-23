@@ -1,0 +1,260 @@
+{
+ "machine": {
+  "cpu": "Intel(R) Xeon(R) 6975P-C",
+  "cores": 4,
+  "memory": 16464273408,
+  "system": "Linux 7.0.0-1018-aws",
+  "gnu": "sort (GNU coreutils) 9.4",
+  "bsort": "bsort 0.2.0 (compatible with GNU coreutils 9.4)"
+ },
+ "scale": 1.0,
+ "runs": 5,
+ "cases": [
+  {
+   "name": "Whole lines, 100 MB of memory",
+   "command": "sort -S 100M text",
+   "locale": "C",
+   "gnu": {
+    "tool": "gnu",
+    "wall": 1.2971921210000232,
+    "fastest": 1.2643075990000057,
+    "slowest": 1.3554732960000138,
+    "cpu": 2.5613449999999998,
+    "memory": 108388352
+   },
+   "bsort": {
+    "tool": "bsort",
+    "wall": 0.18901451099998212,
+    "fastest": 0.18599232799999754,
+    "slowest": 0.19638088800002151,
+    "cpu": 0.6808069999999999,
+    "memory": 125407232
+   },
+   "others": {
+    "blood-example": {
+     "tool": "blood-example",
+     "wall": 0.3051192170000263,
+     "fastest": 0.3030119510000304,
+     "slowest": 0.31254063500000484,
+     "cpu": 0.526789,
+     "memory": 76128256
+    },
+    "claude-rewrite": {
+     "tool": "claude-rewrite",
+     "wall": 0.5146014089999653,
+     "fastest": 0.4955034779999892,
+     "slowest": 0.5321369620000382,
+     "cpu": 0.8982879999999999,
+     "memory": 118661120
+    },
+    "dogfish-0.1": {
+     "tool": "dogfish-0.1",
+     "wall": 0.8507867550000014,
+     "fastest": 0.8422207919999778,
+     "slowest": 0.8646856249999928,
+     "cpu": 1.5755439999999998,
+     "memory": 70176768
+    },
+    "fcoreutils-0.22": {
+     "tool": "fcoreutils-0.22",
+     "wall": 0.2732450139999969,
+     "fastest": 0.27225050899994585,
+     "slowest": 0.27907577900003844,
+     "cpu": 0.38287099999999996,
+     "memory": 595316736
+    },
+    "gnu-9.12": {
+     "tool": "gnu-9.12",
+     "wall": 1.3368335600000023,
+     "fastest": 1.296827312000005,
+     "slowest": 1.3447762099999636,
+     "cpu": 2.6024369999999997,
+     "memory": 106975232
+    },
+    "gsort-0.6.1": {
+     "tool": "gsort-0.6.1",
+     "wall": 1.1744720290000146,
+     "fastest": 1.1176703639999914,
+     "slowest": 1.1847219759999916,
+     "cpu": 2.601197,
+     "memory": 379531264
+    },
+    "rank-0.1": {
+     "tool": "rank-0.1",
+     "wall": 1.8465510089999952,
+     "fastest": 1.7584874519999971,
+     "slowest": 1.9260933069999737,
+     "cpu": 1.836439,
+     "memory": 381087744
+    },
+    "uutils-0.13": {
+     "tool": "uutils-0.13",
+     "wall": 0.9489779500000282,
+     "fastest": 0.9173952139999528,
+     "slowest": 0.9543483679999554,
+     "cpu": 2.52372,
+     "memory": 216338432
+    },
+    "rust_sort-1.0.5": "fails",
+    "zsort": "fails"
+   }
+  },
+  {
+   "name": "Numbers",
+   "command": "sort -n ints",
+   "locale": "en_US.UTF-8",
+   "gnu": {
+    "tool": "gnu",
+    "wall": 2.3097151409999697,
+    "fastest": 2.297103262000064,
+    "slowest": 2.3832372629999554,
+    "cpu": 7.281117999999999,
+    "memory": 855080960
+   },
+   "bsort": {
+    "tool": "bsort",
+    "wall": 0.1535699170000271,
+    "fastest": 0.1483591170000409,
+    "slowest": 0.15715041999999357,
+    "cpu": 0.573554,
+    "memory": 240394240
+   },
+   "others": {
+    "blood-example": {
+     "tool": "blood-example",
+     "wall": 0.17524504900006832,
+     "fastest": 0.17153598499999134,
+     "slowest": 0.17915667500005839,
+     "cpu": 0.6029939999999999,
+     "memory": 342216704
+    },
+    "claude-rewrite": {
+     "tool": "claude-rewrite",
+     "wall": 0.4696991149999121,
+     "fastest": 0.465718336000009,
+     "slowest": 0.4715891419999707,
+     "cpu": 1.486946,
+     "memory": 470384640
+    },
+    "dogfish-0.1": {
+     "tool": "dogfish-0.1",
+     "wall": 1.5360989409999775,
+     "fastest": 1.4898317700000234,
+     "slowest": 1.5465124380000361,
+     "cpu": 4.82234,
+     "memory": 919212032
+    },
+    "fcoreutils-0.22": {
+     "tool": "fcoreutils-0.22",
+     "wall": 0.5401003370000126,
+     "fastest": 0.5169713300000467,
+     "slowest": 0.5431895279999708,
+     "cpu": 0.695295,
+     "memory": 724086784
+    },
+    "gnu-9.12": {
+     "tool": "gnu-9.12",
+     "wall": 2.4728236580000384,
+     "fastest": 2.4558821630000693,
+     "slowest": 2.5943511519999447,
+     "cpu": 7.819755,
+     "memory": 853536768
+    },
+    "gsort-0.6.1": {
+     "tool": "gsort-0.6.1",
+     "wall": 9.536798539000074,
+     "fastest": 9.18046452200008,
+     "slowest": 10.50214187600011,
+     "cpu": 27.624229999999997,
+     "memory": 1029267456
+    },
+    "rank-0.1": {
+     "tool": "rank-0.1",
+     "wall": 7.181338570999969,
+     "fastest": 7.012972676999993,
+     "slowest": 7.233687901999929,
+     "cpu": 7.180608,
+     "memory": 1109233664
+    },
+    "rust_sort-1.0.5": {
+     "tool": "rust_sort-1.0.5",
+     "wall": 0.7530834770000183,
+     "fastest": 0.7385068730000057,
+     "slowest": 0.7709891490000018,
+     "cpu": 0.9544299999999999,
+     "memory": 670982144
+    },
+    "uutils-0.13": {
+     "tool": "uutils-0.13",
+     "wall": 1.8459223730000076,
+     "fastest": 1.8444962770000757,
+     "slowest": 1.8500708539999096,
+     "cpu": 4.893871,
+     "memory": 664104960
+    },
+    "zsort": "fails"
+   }
+  },
+  {
+   "name": "Log by status, size, client",
+   "command": "sort -k7,7n -k8,8nr -k1,1 log",
+   "locale": "en_US.UTF-8",
+   "gnu": {
+    "tool": "gnu",
+    "wall": 6.9328519270000015,
+    "fastest": 6.859343496000065,
+    "slowest": 6.970487680000019,
+    "cpu": 22.909386,
+    "memory": 534085632
+   },
+   "bsort": {
+    "tool": "bsort",
+    "wall": 0.27291256799992425,
+    "fastest": 0.2708482120000326,
+    "slowest": 0.276456316000008,
+    "cpu": 0.914661,
+    "memory": 365989888
+   },
+   "others": {
+    "fcoreutils-0.22": {
+     "tool": "fcoreutils-0.22",
+     "wall": 3.4177108500000486,
+     "fastest": 3.3572158069999887,
+     "slowest": 3.525386610999931,
+     "cpu": 12.563728000000001,
+     "memory": 963112960
+    },
+    "gnu-9.12": {
+     "tool": "gnu-9.12",
+     "wall": 8.708691306999981,
+     "fastest": 8.662843266999971,
+     "slowest": 8.769377387999953,
+     "cpu": 28.786134,
+     "memory": 532672512
+    },
+    "rank-0.1": {
+     "tool": "rank-0.1",
+     "wall": 12.782625258000053,
+     "fastest": 12.698369243999991,
+     "slowest": 13.069614236000007,
+     "cpu": 12.781573999999999,
+     "memory": 3099168768
+    },
+    "uutils-0.13": {
+     "tool": "uutils-0.13",
+     "wall": 3.557902002999981,
+     "fastest": 3.534385401999998,
+     "slowest": 3.6705196620000606,
+     "cpu": 11.777052000000001,
+     "memory": 559255552
+    },
+    "blood-example": "differs",
+    "claude-rewrite": "differs",
+    "dogfish-0.1": "differs",
+    "gsort-0.6.1": "differs",
+    "rust_sort-1.0.5": "differs",
+    "zsort": "fails"
+   }
+  }
+ ]
+}
