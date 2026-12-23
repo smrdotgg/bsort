@@ -118,8 +118,11 @@ const CUT_OFF: u64 = std.u64.MAX - 1
 pub fn push_line(p: bsort.key.Plan, d: [u8], mut out: std.bytes.Bytes) needs { bsort.locale.C } {
     for c in d { out.push_byte(if c == '\t' { '>' } else { c }) }
     out.push_byte('\n')
+    let line = std.bytes.Bytes.with_capacity(d.len() + bsort.record.PAD)
+    line.push_bytes(d)
+    line.resize(d.len() + bsort.record.PAD, 0)
     for k in p.keys {
-        let (from, to) = compared(p, k, d)
+        let (from, to) = compared(p, k, line.view_of(), d.len())
         push_mark(columns(d[0..from], p.locale.utf8), if to > from { columns(d[from..to], p.locale.utf8) } else { 0 }, mut out)
     }
     if p.last_resort || p.keys.is_empty() { push_mark(0, columns(d, p.locale.utf8), mut out) }
@@ -132,9 +135,8 @@ priv fn push_mark(at: u64, width: u64, mut out: std.bytes.Bytes) {
     out.push_byte('\n')
 }
 
-/// The part of the line that decides how the key compares.
-priv fn compared(p: bsort.key.Plan, k: bsort.key.Key, d: [u8]) -> (u64, u64) {
-    let n = d.len()
+/// The part of the line `d[0..n]` that decides how the key compares.
+priv fn compared(p: bsort.key.Plan, k: bsort.key.Key, d: [u8], n: u64) -> (u64, u64) {
     let to = bsort.key.key_end(p, k, d, 0, n)
     let is_text = k.kind == .Text || k.kind == .Version || k.kind == .Random
     // For a first field without its blanks, those are skipped no further than the key's end.

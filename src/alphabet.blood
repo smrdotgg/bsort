@@ -1,0 +1,297 @@
+/// One byte per character that orders text the way the first level of its collation key does.
+///
+/// Whole keys are long: each character has a weight on every level. But the first few characters
+/// nearly always decide, and by their first weights alone. So each weight that is common in the
+/// text at hand gets a one-byte code, and eight codes fit in a record. Codes of weights are even.
+/// A rare weight gets the odd code between its neighbours, which says where it goes but not how it
+/// compares to others there, so it ends the codes.
+namespace bsort.collate
+
+/// Weights that can have a code of their own.
+const MAX_CODES: u64 = 126
+/// Stands for "look closer" where a code for a byte or a character is wanted.
+const CLOSER: u8 = 1
+/// How far into each sampled line to look for weights.
+const LOOK: u64 = 64
+
+pub struct Alphabet {
+    pub on: bool
+    /// By byte: its code, zero if the first level ignores it, or [[CLOSER]].
+    bytes: [u8; 256]
+    /// The same by code point, up to U+07FF. Empty if the text has few of those.
+    wide: Vec<u8>
+    /// The weights that have a code, in order.
+    known: Vec<u64>
+}
+
+pub fn Alphabet.none() -> Alphabet { Alphabet { on: false, bytes: [CLOSER; 256], wide: [], known: [] } }
+
+/// Whether eight equal codes leave nothing to compare on the first level, or nothing codes can.
+@inline(always)
+pub fn is_final(codes: u64) -> bool { codes & 1 == 1 || codes & 0xFF == 0 }
+
+/// The weight at `w[at]` in eight bytes, big end first, which moves past it. glibc writes weights
+/// the way UTF-8 writes characters, so the first byte tells how long they are.
+@inline @overflow(wrap)
+priv fn next_weight(w: [u8], mut at: u64, end: u64) -> u64 {
+    let b = w[at]
+    let n: u64 = if b < 0x80 { 1 } else if b < 0xE0 { 2 } else if b < 0xF0 { 3 } else if b < 0xF8 { 4 } else if b < 0xFC { 5 } else { 6 }
+    let stop = std.num.min(at + n, end)
+    let x: u64 = 0
+    let shift: u64 = 56
+    while at < stop {
+        x |= w[at].to_u64() << shift
+        shift -= 8
+        at += 1
+    }
+    x
+}
+
+/// The one first-level weight of an element, zero if that level ignores it, or `.None` if it has
+/// several.
+priv fn Tables.first_weight(t: Tables, e: u32) -> Option<u64> {
+    let (at, n) = t.weight(e, 0)
+    if n == 0 { return .Some(0) }
+    let end = at + n
+    let x = next_weight(t.weights.view_of(), mut at, end)
+    if at == end { .Some(x) } else { .None }
+}
+
+/// Codes that suit the sampled lines of `d`.
+pub fn Alphabet.of(t: Tables, utf8: bool, d: [u8], delim: u8, sample: Vec<u64>) -> Alphabet {
+    // Backward weights, and positions of characters, take the whole text to compare.
+    for s in 0..t.rules.len() / t.levels {
+        if t.rules.byte(s * t.levels) & (BACKWARD | POSITION) != 0 { return Alphabet.none() }
+    }
+    let known: Vec<u64> = []
+    for c in 1..128u64 {
+        if t.simple[c] {
+            match t.first_weight(t.alone(c.to_u8())) {
+                .Some(x) => if x != 0 { known.push(x) }
+                .None => return Alphabet.none()
+            }
+        }
+    }
+    known.sort_u64()
+    known.dedup()
+    if known.len() > MAX_CODES { return Alphabet.none() }
+    let (others, pairs) = t.survey(d, delim, sample)
+    let ascii = known.len()
+    for x in others {
+        if known.len() == MAX_CODES { break }
+        if code_in(known[0..ascii], x) & 1 == 1 { known.push(x) }
+    }
+    known.sort_u64()
+    let a = Alphabet { on: true, bytes: [CLOSER; 256], wide: [], known }
+    for c in 1..128u64 { if t.simple[c] { a.bytes[c] = a.code_of(t, t.alone(c.to_u8())) } }
+    if utf8 && pairs > sample.len() / 8 { a.widen(t) }
+    a
+}
+
+/// The element of a character that is one byte.
+priv fn Tables.alone(t: Tables, c: u8) -> u32 {
+    let one: [u8; 1] = [c]
+    let at: u64 = 0
+    t.element(one, mut at)
+}
+
+/// First-level weights of characters past ASCII in the sampled lines, most common first, and how
+/// many of those characters take two bytes.
+priv fn Tables.survey(t: Tables, d: [u8], delim: u8, sample: Vec<u64>) -> (Vec<u64>, u64) {
+    let seen: Vec<u64> = []
+    let pairs: u64 = 0
+    for loc in sample {
+        let at = bsort.record.start_of(loc)
+        let end = std.num.min(bsort.record.end_of(d, delim, loc), at + LOOK)
+        while at < end && d[at] != 0 {
+            if d[at] < 0x80 && (at + 1 == end || d[at + 1] < 0x80) {
+                at += 1
+                continue
+            }
+            if d[at] >= 0xC2 && d[at] < 0xE0 { pairs += 1 }
+            let (w, n) = t.weight(t.element(d[0..end], mut at), 0)
+            let stop = w + n
+            while w < stop { seen.push(next_weight(t.weights.view_of(), mut w, stop)) }
+        }
+    }
+    seen.sort_u64()
+    let counts: Vec<(u64, u64)> = []
+    for x in seen {
+        let n = counts.len()
+        if n > 0 && counts[n - 1].1 == x { counts[n - 1].0 += 1 } else { counts.push((1, x)) }
+    }
+    counts.sort_by { a, b => if a.0 > b.0 { .Less } else if a.0 < b.0 { .Greater } else { .Equal } }
+    let out: Vec<u64> = []
+    for c in counts { out.push(c.1) }
+    (out, pairs)
+}
+
+/// The code of a weight, given the weights that have one.
+@overflow(wrap)
+priv fn code_in(known: [u64], x: u64) -> u8 {
+    let lo: u64 = 0
+    let hi = known.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if known[mid] < x { lo = mid + 1 } else { hi = mid }
+    }
+    (2 * lo + (if lo < known.len() && known[lo] == x { 2 } else { 1 })).to_u8()
+}
+
+/// The code of an element, or [[CLOSER]] if it takes more than one or ends the codes.
+priv fn Alphabet.code_of(a: Alphabet, t: Tables, e: u32) -> u8 {
+    match t.first_weight(e) {
+        .Some(x) => {
+            let c = if x == 0 { 0 } else { code_in(a.known, x) }
+            if c & 1 == 1 { CLOSER } else { c }
+        }
+        .None => CLOSER
+    }
+}
+
+/// Works out the codes of two-byte characters ahead of time.
+priv fn Alphabet.widen(mut a: Alphabet, t: Tables) {
+    a.wide = Vec.filled(0x800, CLOSER)
+    let extra = t.extra.view_of()
+    for lead in 0xC2..0xE0u64 {
+        let first = word(t.table, lead * 4)
+        if first < NEGATIVE { continue }
+        for c in 0..64u64 {
+            let pair: [u8; 2] = [lead.to_u8(), (0x80 + c).to_u8()]
+            // Leave out characters that can start a longer sequence.
+            let longer = false
+            let p = negated(first)
+            while extra[p + 4] != 0 {
+                let n = extra[p + 4].to_u64()
+                let last = if std.bytes.load_u32_le(extra, p) < NEGATIVE { p + 5 } else { p + 5 + n }
+                if n > 1 && extra[p + 5] <= pair[1] && pair[1] <= extra[last] { longer = true }
+                p = t.after_sequence(p)
+            }
+            let at: u64 = 0
+            let e = t.element(pair, mut at)
+            if at == 2 && !longer { a.wide[(lead & 31) * 64 + c] = a.code_of(t, e) }
+        }
+    }
+    // And those that a letter before them can take in.
+    for c in 1..128u64 {
+        let first = word(t.table, c * 4)
+        if first < NEGATIVE { continue }
+        let p = negated(first)
+        while extra[p + 4] != 0 {
+            let lead = extra[p + 5].to_u64()
+            if lead >= 0xC2 && lead < 0xE0 { for x in 0..64u64 { a.wide[(lead & 31) * 64 + x] = CLOSER } }
+            p = t.after_sequence(p)
+        }
+    }
+}
+
+/// Where the sequence after the one at `p` in `extra` is.
+@overflow(wrap)
+priv fn Tables.after_sequence(t: Tables, p: u64) -> u64 {
+    let n = t.extra.byte(p + 4).to_u64()
+    (p + 5 + (if word(t.extra, p) >= NEGATIVE { 2 * n } else { n }) + 3) / 4 * 4
+}
+
+/// How far into a text its codes have been read.
+@derive(Copy)
+priv struct Cursor {
+    at: u64
+    /// Weights of the last element that are still to come.
+    weight: u64
+    stop: u64
+}
+
+@inline(always)
+priv fn Alphabet.wide_code(a: Alphabet, d: [u8], at: u64, to: u64) -> u8 {
+    if a.wide.is_empty() || d[at] < 0xC2 || d[at] >= 0xE0 || at + 1 >= to || d[at + 1] & 0xC0 != 0x80 { return CLOSER }
+    a.wide[(d[at] & 31).to_u64() * 64 + (d[at + 1] & 63).to_u64()]
+}
+
+/// The next code of `d[..to]`, or zero at the end. Nothing comes after an odd one.
+@inline @overflow(wrap)
+priv fn Alphabet.next(a: Alphabet, t: Tables, d: [u8], to: u64, mut c: Cursor) -> u8 {
+    loop {
+        if c.weight < c.stop { return code_in(a.known, next_weight(t.weights.view_of(), mut c.weight, c.stop)) }
+        if c.at >= to || d[c.at] == 0 { return 0 }
+        let i = c.at
+        let code = a.bytes[d[i].to_u64()]
+        let n: u64 = 1
+        if d[i] >= 0x80 {
+            code = a.wide_code(d, i, to)
+            n = 2
+        } else if i + 1 < to && d[i + 1] >= 0x80 && a.wide_code(d, i + 1, to) == CLOSER { code = CLOSER }
+        if code == CLOSER {
+            let (w, len) = t.weight(t.element(d[0..to], mut c.at), 0)
+            c.weight = w
+            c.stop = w + len
+            continue
+        }
+        c.at += n
+        if code != 0 { return code }
+    }
+}
+
+/// Eight codes of the text `d[from..to]`, first one on top, after `skip` others. Zeros follow the
+/// last code. A NUL ends the text.
+@inline(never) @overflow(wrap)
+pub fn Alphabet.codes_after(a: Alphabet, l: bsort.locale.Locale, d: [u8], from: u64, to: u64, skip: u64) -> u64 {
+    if l.tables is .Some(t) {
+        let c = Cursor { at: from, weight: 0, stop: 0 }
+        for _ in 0..skip { if a.next(t, d, to, mut c) & 1 == 1 { return 0 } }
+        let out: u64 = 0
+        let shift: u64 = 64
+        while shift > 0 {
+            let x = a.next(t, d, to, mut c)
+            if x == 0 { break }
+            shift -= 8
+            out |= x.to_u64() << shift
+            if x & 1 == 1 { break }
+        }
+        return out
+    }
+    0
+}
+
+/// The first eight codes of the text `d[from..to]`, as in [[Alphabet.codes_after]].
+@inline @overflow(wrap)
+pub fn Alphabet.codes(a: Alphabet, l: bsort.locale.Locale, d: [u8], from: u64, to: u64) -> u64 {
+    let out: u64 = 0
+    let bits: u64 = 0
+    let i = from
+    while i < to {
+        let c = a.bytes[d[i].to_u64()]
+        if c == CLOSER { return a.codes_after(l, d, from, to, 0) }
+        // Adds nothing for an ignored character.
+        let n: u64 = if c == 0 { 0 } else { 8 }
+        out = (out << n) | c.to_u64()
+        bits += n
+        i += 1
+        if bits == 64 { return if i < to && d[i] >= 0x80 { a.codes_after(l, d, from, to, 0) } else { out } }
+    }
+    if bits == 0 { 0 } else { out << (64 - bits) }
+}
+
+/// Appends the codes of the text `d[from..to]`, `most` of them.
+pub fn Alphabet.push_codes(a: Alphabet, l: bsort.locale.Locale, d: [u8], from: u64, to: u64, most: u64, mut out: Vec<u8>) {
+    if l.tables is .Some(t) {
+        let c = Cursor { at: from, weight: 0, stop: 0 }
+        for _ in 0..most {
+            let x = a.next(t, d, to, mut c)
+            if x == 0 { return }
+            out.push(x)
+            if x & 1 == 1 { return }
+        }
+    }
+}
+
+/// Where text that starts with `d[0..n]` can be cut without splitting an element. `high` tells
+/// whether any text goes on with a byte past 127 there.
+pub fn Alphabet.boundary(a: Alphabet, d: [u8], n: u64, high: bool) -> u64 {
+    let at = n
+    let risky = high
+    while at > 0 && (risky || a.bytes[d[at - 1].to_u64()] == CLOSER) {
+        at -= 1
+        risky = d[at] >= 0x80
+    }
+    at
+}

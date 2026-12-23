@@ -42,12 +42,12 @@ pub struct Tables {
 /// Four bytes of a table: an element, with its section on top of where its weights are, or a
 /// negative number that leads elsewhere.
 @inline(always)
-priv fn word(b: std.bytes.Bytes, at: u64) -> u32 { std.bytes.load_u32_le(b.view_of(), at) }
+fn word(b: std.bytes.Bytes, at: u64) -> u32 { std.bytes.load_u32_le(b.view_of(), at) }
 
 const NEGATIVE: u32 = 0x8000_0000
 
 @inline(always) @overflow(wrap)
-priv fn negated(x: u32) -> u64 { (0 - x).to_u64() }
+fn negated(x: u32) -> u64 { (0 - x).to_u64() }
 
 /// Copies the tables of the locale in force. `.None` if the C library keeps none, or if they turn
 /// out not to order things the way it does.
@@ -113,7 +113,7 @@ priv fn Tables.has_ascii_sequence(t: Tables, from: u64) -> bool {
 
 /// The element at `d[at]`, which moves past it.
 @overflow(wrap)
-priv fn Tables.element(t: Tables, d: [u8], mut at: u64) -> u32 {
+fn Tables.element(t: Tables, d: [u8], mut at: u64) -> u32 {
     let first = word(t.table, d[at].to_u64() * 4)
     at += 1
     if first < NEGATIVE { return first }
@@ -151,7 +151,7 @@ priv fn is_less(a: [u8], b: [u8]) -> bool { std.bytes.cmp(a, b) == .Less }
 
 /// Where an element's weight on a level is, and how long it is.
 @inline
-priv fn Tables.weight(t: Tables, e: u32, level: u64) -> (u64, u64) {
+fn Tables.weight(t: Tables, e: u32, level: u64) -> (u64, u64) {
     let w = t.weights.view_of()
     let at = (e & 0xFF_FFFF).to_u64()
     let n = w[at].to_u64()

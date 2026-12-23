@@ -53,8 +53,6 @@ pub trait Strings {
     fn len(s: Self, loc: u64) -> u64
     /// How many bytes from `depth` on two strings share.
     fn shared(s: Self, a: u64, b: u64, depth: u64) -> u64
-    /// Orders strings that are equal. Zero for all if nothing can tell them apart.
-    fn rank(s: Self, loc: u64) -> u64
 }
 
 /// The lines themselves.
@@ -72,54 +70,30 @@ pub impl Strings for Lines {
             s.d[start_of(b) + depth..end_of(s.d, s.delim, b)],
         )
     }
-    @inline(always)
-    fn rank(s: Lines, loc: u64) -> u64 { 0 }
 }
 
-/// Where a normal key sits among the encoded keys, and its line.
+/// Where some text is, and the line it belongs to.
 @derive(Copy)
-pub struct Ref { pub at: u64, pub len: u64, pub line: u64 }
+pub struct Span { pub at: u64, pub len: u64, pub line: u64 }
 
-/// Encoded normal keys. A location is an index into `refs`. With `tail`, each key goes on into its
-/// line.
+/// Parts of a text, or keys made from them. A location is an index into `spans`.
 @derive(Copy)
-pub struct Keys { pub keys: [u8], pub refs: [Ref], pub d: [u8], pub delim: u8, pub tail: bool }
+pub struct Texts { pub d: [u8], pub spans: [Span] }
 
-pub impl Strings for Keys {
-    @overflow(wrap)
-    fn chunk(s: Keys, loc: u64, depth: u64) -> u64 {
-        let r = s.refs[loc]
-        let head = chunk(s.keys, r.at + depth, r.at + r.len)
-        if !s.tail || depth + 8 <= r.len { return head }
-        let from = start_of(r.line)
-        let end = end_of(s.d, s.delim, r.line)
-        if depth >= r.len { return chunk(s.d, from + (depth - r.len), end) }
-        head | (chunk(s.d, from, end) >> ((r.len - depth) * 8))
+pub impl Strings for Texts {
+    @inline(always) @overflow(wrap)
+    fn chunk(s: Texts, loc: u64, depth: u64) -> u64 {
+        let x = s.spans[loc]
+        chunk(s.d, x.at + depth, x.at + x.len)
     }
+    @inline(always)
+    fn len(s: Texts, loc: u64) -> u64 { s.spans[loc].len }
     @overflow(wrap)
-    fn len(s: Keys, loc: u64) -> u64 {
-        let r = s.refs[loc]
-        if s.tail { r.len + (end_of(s.d, s.delim, r.line) - start_of(r.line)) } else { r.len }
+    fn shared(s: Texts, a: u64, b: u64, depth: u64) -> u64 {
+        let x = s.spans[a]
+        let y = s.spans[b]
+        std.bytes.common_prefix_len(s.d[x.at + depth..x.at + x.len], s.d[y.at + depth..y.at + y.len])
     }
-    @overflow(wrap)
-    fn shared(s: Keys, a: u64, b: u64, depth: u64) -> u64 {
-        let x = s.refs[a]
-        let y = s.refs[b]
-        let done: u64 = 0
-        if depth < x.len && depth < y.len {
-            done = std.bytes.common_prefix_len(s.keys[x.at + depth..x.at + x.len], s.keys[y.at + depth..y.at + y.len])
-            // Keys are never prefixes of each other, so a shared end is a shared key.
-            if !s.tail || depth + done < x.len || depth + done < y.len { return done }
-        }
-        if !s.tail { return 0 }
-        let skip = depth + done - x.len
-        done + std.bytes.common_prefix_len(
-            s.d[start_of(x.line) + skip..end_of(s.d, s.delim, x.line)],
-            s.d[start_of(y.line) + skip..end_of(s.d, s.delim, y.line)],
-        )
-    }
-    @inline
-    fn rank(s: Keys, loc: u64) -> u64 { s.refs[loc].line }
 }
 
 const SMALL: u64 = 20
@@ -266,21 +240,11 @@ priv fn is_after<S: Strings>(s: S, a: u64, b: u64, depth: u64) -> bool {
         at += 8
         if at >= la || at >= lb { break }
     }
-    if la != lb { return la > lb }
-    s.rank(a) > s.rank(b)
+    la > lb
 }
 
-/// Orders equal strings by rank.
-priv fn sort_rank<S: Strings>(s: S, mut a: [Rec]) {
-    let ranked = false
-    for r in mut a {
-        r.key = s.rank(r.loc)
-        if r.key != 0 { ranked = true }
-    }
-    if ranked { sort_keys(mut a) }
-}
-
-/// Orders strings known to share `from` bytes, or all of themselves if they are shorter.
+/// Orders strings known to share `from` bytes, or all of themselves if they are shorter. Equal
+/// strings end up in any order.
 @overflow(wrap)
 pub fn sort_strings<S: Strings>(s: S, mut a: [Rec], from: u64) {
     let n = a.len()
@@ -310,16 +274,7 @@ pub fn sort_strings<S: Strings>(s: S, mut a: [Rec], from: u64) {
             l += 1
         }
     }
-    if l > 0 {
-        sort_keys(mut a[0..l])
-        let i: u64 = 0
-        while i < l {
-            let j = i + 1
-            while j < l && a[j].key == a[i].key { j += 1 }
-            sort_rank(s, mut a[i..j])
-            i = j
-        }
-    }
+    if l > 0 { sort_keys(mut a[0..l]) }
     if n - l < 2 { return }
     // Skip whatever the rest still share.
     let first = a[l].loc
@@ -338,7 +293,6 @@ pub fn sort_strings<S: Strings>(s: S, mut a: [Rec], from: u64) {
             e += 1
         } else { a[i].key = s.chunk(x.loc, depth) }
     }
-    if e > l { sort_rank(s, mut a[l..e]) }
     sort_keys(mut a[e..n])
     sort_runs(s, mut a[e..n], depth + 8)
 }

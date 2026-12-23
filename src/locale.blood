@@ -31,6 +31,8 @@ pub struct Classes {
     pub print: [bool; 256]
     pub alnum: [bool; 256]
     pub upper: [u8; 256]
+    /// Space and tab are the only blanks.
+    pub common_blanks: bool
 }
 
 /// The parts of a locale that change how lines sort.
@@ -61,7 +63,7 @@ const C_MONTHS: [str; 12] = [
 
 /// The `C` locale, without asking the C library.
 pub fn Locale.c() -> Locale {
-    let c = Classes { blank: [false; 256], print: [false; 256], alnum: [false; 256], upper: [0; 256] }
+    let c = Classes { blank: [false; 256], print: [false; 256], alnum: [false; 256], upper: [0; 256], common_blanks: true }
     for i in 0..256 {
         let b = i.to_u8()
         let lower = b >= 'a' && b <= 'z'
@@ -134,6 +136,7 @@ pub fn Locale.from_env() -> Locale needs { C, bsort.collate.Raw } {
             loc.classes.print[i] = C.isprint(c) != 0
             loc.classes.alnum[i] = C.isalnum(c) != 0
             loc.classes.upper[i] = C.toupper(c).to_u8()
+            if loc.classes.blank[i] != (c == 32 || c == 9) { loc.classes.common_blanks = false }
         }
     }
     loc.utf8 = text_of(C.nl_langinfo(n.codeset), "") == "UTF-8"

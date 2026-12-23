@@ -51,14 +51,14 @@ priv fn check_share(p: bsort.key.Plan, d: [u8], from: u64, to: u64, n: u64) -> S
     let lines: u64 = 0
     let at = from
     let end = if from < n { std.bytes.find_byte(d, from, n, p.delim) } else { n }
-    if !plain && from < to { bsort.key.encode_all(p, d[at..end], mut s, mut key) }
+    if !plain && from < to { bsort.key.encode_all(p, d, at, end, mut s, mut key) }
     while at < to {
         lines += 1
         let next = end + 1
         if next >= n { break }
         let next_end = std.bytes.find_byte(d, next, n, p.delim)
         let order = if plain { std.bytes.cmp(d[at..end], d[next..next_end]) } else {
-            bsort.key.encode_all(p, d[next..next_end], mut s, mut next_key)
+            bsort.key.encode_all(p, d, next, next_end, mut s, mut next_key)
             let c = std.bytes.cmp(key.view_of(), next_key.view_of())
             std.mem.swap(mut key, mut next_key)
             c

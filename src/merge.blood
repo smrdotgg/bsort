@@ -51,13 +51,18 @@ pub fn merge_runs(p: bsort.key.Plan, store: bsort.store.Store, budget: u64, work
         }
     }
     let s = bsort.key.Scratch.new()
+    let line = std.bytes.Bytes.new()
     let keys: Vec<Vec<std.bytes.Bytes>> = []
     let marks: Vec<(u64, u64)> = Vec.with_capacity(slabs)
     for i in 0..store.runs.len() {
         let mine: Vec<std.bytes.Bytes> = []
         for j in 0..store.runs[i].slabs.len() {
             let key = std.bytes.Bytes.new()
-            bsort.key.encode_all(p, store.runs[i].slabs[j].first.view_of(), mut s, mut key)
+            let n = store.runs[i].slabs[j].first.len()
+            line.clear()
+            line.push_bytes(store.runs[i].slabs[j].first.view_of())
+            line.resize(n + bsort.record.PAD, 0)
+            bsort.key.encode_all(p, line.view_of(), 0, n, mut s, mut key)
             mine.push(key)
             marks.push((i, j))
         }
@@ -122,9 +127,11 @@ priv fn places(p: bsort.key.Plan, store: bsort.store.Store, keys: Vec<Vec<std.by
         let slab = store.runs[i].slabs[lo - 1]
         text.clear()
         bsort.store.load(store.runs[i].raw, slab.at, slab.at + slab.size, mut text)?
+        let n = text.len()
+        text.resize(n + bsort.record.PAD, 0)
         let d = text.view_of()
         let from: u64 = 0
-        let to = d.len()
+        let to = n
         // Lines before `from` are before the bound, and lines at or past `to` aren't.
         while from < to {
             let mid = (from + to) / 2
@@ -132,11 +139,11 @@ priv fn places(p: bsort.key.Plan, store: bsort.store.Store, keys: Vec<Vec<std.by
                 .Some(x) => from + x + 1
                 .None => from
             }
-            let end = std.bytes.find_byte(d, mid, d.len(), p.delim)
-            bsort.key.encode_all(p, d[start..end], mut s, mut key)
+            let end = std.bytes.find_byte(d, mid, n, p.delim)
+            bsort.key.encode_all(p, d, start, end, mut s, mut key)
             if b.is_past(p, key.view_of()) { from = end + 1 } else { to = start }
         }
-        out.push(if from == d.len() { Place { slab: lo, offset: 0 } } else { Place { slab: lo - 1, offset: from } })
+        out.push(if from == n { Place { slab: lo, offset: 0 } } else { Place { slab: lo - 1, offset: from } })
     }
     out
 }
@@ -243,7 +250,7 @@ priv fn Stream.advance(mut s: Stream, p: bsort.key.Plan, mut k: bsort.key.Scratc
         if !s.refill()? { s.dry = true }
     }
     if p.is_plain() { s.head = bsort.record.chunk(s.buf.view_of(), s.from, s.to) } else {
-        bsort.key.encode_all(p, s.buf.view_range(s.from, s.to), mut k, mut s.key)
+        bsort.key.encode_all(p, s.buf.view_of(), s.from, s.to, mut k, mut s.key)
         let n = s.key.len()
         s.key.resize(n + 8, 0)
         s.head = bsort.record.chunk(s.key.view_of(), 0, n)

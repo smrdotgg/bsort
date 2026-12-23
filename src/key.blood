@@ -2,7 +2,11 @@
 ///
 /// Every ordering `sort` offers turns into one: compare byte strings, shorter first on a tie. A
 /// line's *normal key* is its `-k` keys, each encoded so that none is a prefix of another, then the
-/// line itself as the last resort. Nothing past this file knows what `-n`, `-V` or `-r` mean.
+/// line itself as the last resort.
+///
+/// Whole keys are only for lines that meet once, as in merges. Sorting goes by *stages*: the first
+/// key, then the second for lines that tie, and at the end the line. Each stage needs just enough
+/// of one key.
 namespace bsort.key
 
 /// "No such byte" for a separator, and "to the end of the line" for a field.
@@ -84,6 +88,46 @@ pub fn Plan.is_plain(p: Plan) -> bool {
 @inline
 pub fn Plan.has_tail(p: Plan) -> bool { p.last_resort && !p.locale.collates && !p.last_reverse }
 
+/// The stage that compares whole lines.
+@inline(always)
+pub fn Plan.line_stage(p: Plan) -> u64 { p.keys.len() }
+
+/// The stage where nothing is left but the order lines came in.
+@inline(always)
+pub fn Plan.end_stage(p: Plan) -> u64 { p.keys.len() + 1 }
+
+/// What compares lines that tie in a stage.
+@inline
+pub fn Plan.next_stage(p: Plan, stage: u64) -> u64 {
+    if stage + 1 == p.keys.len() && !p.last_resort { stage + 2 } else { stage + 1 }
+}
+
+/// Whether a stage compares the other way around.
+@inline
+pub fn Plan.is_reverse(p: Plan, stage: u64) -> bool {
+    if stage < p.keys.len() { p.keys[stage].reverse } else { p.last_reverse }
+}
+
+/// Whether a stage compares text that isn't in the line as it is, because the key leaves
+/// characters out or changes their case.
+@inline
+pub fn Plan.translates(p: Plan, stage: u64) -> bool {
+    if stage >= p.keys.len() { return false }
+    let k = p.keys[stage]
+    let words = k.kind == .Text || k.kind == .Version || k.kind == .Random
+    words && (k.fold || k.skip != .Nothing)
+}
+
+/// Where the text a stage compares is in the line `d[from..to]`.
+@inline
+pub fn range_of(p: Plan, stage: u64, d: [u8], from: u64, to: u64) -> (u64, u64) {
+    if stage >= p.keys.len() { return (from, to) }
+    let k = p.keys[stage]
+    let start = key_start(p, k, d, from, to)
+    let end = key_end(p, k, d, from, to)
+    (start, if end < start { start } else { end })
+}
+
 @inline(always)
 priv fn is_blank(p: Plan, c: u8) -> bool {
     // Newlines separate fields too, which shows only with `-z`.
@@ -97,24 +141,63 @@ pub fn skip_blanks(p: Plan, d: [u8], from: u64, to: u64) -> u64 {
     i
 }
 
-/// Where a key starts in the line `d[from..to]`.
-@overflow(wrap)
-pub fn key_start(p: Plan, k: Key, d: [u8], from: u64, to: u64) -> u64 {
-    let i = from
-    let left = k.from_field
-    if p.tab != NONE {
-        let tab = p.tab.to_u8()
-        while i < to && left > 0 {
-            while i < to && d[i] != tab { i += 1 }
-            if i < to { i += 1 }
-            left -= 1
+/// Where the separator that ends the `n`th field from `from` is, or `to`.
+@inline @overflow(wrap)
+priv fn nth_tab(d: [u8], from: u64, to: u64, tab: u8, n: u64) -> u64 {
+    let at = from
+    let left = n
+    while at < to {
+        let m = std.bytes.mask64(d, at, tab)
+        let here = m.popcount()
+        if here >= left {
+            for _ in 1..left { m &= m - 1 }
+            return std.num.min(at + m.trailing_zeros(), to)
         }
-    } else {
+        left -= here
+        at += 64
+    }
+    to
+}
+
+/// Where the `n`th run of non-blanks from `from` ends, or `to`.
+@inline @overflow(wrap)
+priv fn nth_edge(p: Plan, d: [u8], from: u64, to: u64, n: u64) -> u64 {
+    let i = from
+    let left = n
+    if !p.locale.classes.common_blanks {
         while i < to && left > 0 {
             while i < to && is_blank(p, d[i]) { i += 1 }
             while i < to && !is_blank(p, d[i]) { i += 1 }
             left -= 1
         }
+        return i
+    }
+    // Blanks at the start of the line don't end a field.
+    let carry: u64 = 1
+    while i < to {
+        let blank = std.bytes.mask64_3(d, i, ' ', '\t', '\n')
+        let edges = blank & ~((blank << 1) | carry)
+        carry = blank >> 63
+        let here = edges.popcount()
+        if here >= left {
+            for _ in 1..left { edges &= edges - 1 }
+            return std.num.min(i + edges.trailing_zeros(), to)
+        }
+        left -= here
+        i += 64
+    }
+    to
+}
+
+/// Where a key starts in the line `d[from..to]`. 64 bytes past it must be readable.
+@overflow(wrap)
+pub fn key_start(p: Plan, k: Key, d: [u8], from: u64, to: u64) -> u64 {
+    let i = from
+    if k.from_field > 0 {
+        if p.tab != NONE {
+            i = nth_tab(d, from, to, p.tab.to_u8(), k.from_field)
+            if i < to { i += 1 }
+        } else { i = nth_edge(p, d, from, to, k.from_field) }
     }
     if k.from_blanks { i = skip_blanks(p, d, i, to) }
     if to - i > k.from_char { i + k.from_char } else { to }
@@ -126,21 +209,13 @@ pub fn key_end(p: Plan, k: Key, d: [u8], from: u64, to: u64) -> u64 {
     if k.to_field == NONE { return to }
     let i = from
     // The whole end field, or everything before it and then some characters.
-    let left = k.to_field + (if k.to_char == 0 { 1 } else { 0 })
-    if p.tab != NONE {
-        let tab = p.tab.to_u8()
-        while i < to && left > 0 {
-            while i < to && d[i] != tab { i += 1 }
-            left -= 1
+    let count = k.to_field + (if k.to_char == 0 { 1 } else { 0 })
+    if count > 0 {
+        if p.tab != NONE {
+            i = nth_tab(d, from, to, p.tab.to_u8(), count)
             // The separator that ends the key isn't part of it.
-            if i < to && (left > 0 || k.to_char != 0) { i += 1 }
-        }
-    } else {
-        while i < to && left > 0 {
-            while i < to && is_blank(p, d[i]) { i += 1 }
-            while i < to && !is_blank(p, d[i]) { i += 1 }
-            left -= 1
-        }
+            if i < to && k.to_char != 0 { i += 1 }
+        } else { i = nth_edge(p, d, from, to, count) }
     }
     if k.to_char == 0 { return i }
     if k.to_blanks { i = skip_blanks(p, d, i, to) }
@@ -156,6 +231,14 @@ priv fn push_closed(text: [u8], mut out: std.bytes.Bytes) {
         } else { out.push_byte(c) }
     }
     out.push_byte(0)
+}
+
+/// Eight bytes that order the number `k` finds at `d[from..to]`, backwards if `k` does.
+@inline
+pub fn number_head(p: Plan, k: Key, d: [u8], from: u64, to: u64) -> u64 {
+    let at = skip_blanks(p, d, from, to)
+    let w = if k.kind == .Human { bsort.number.human_head(d, at, to, p.locale.punct, k.fold) } else { bsort.number.head(d, at, to, p.locale.punct) }
+    if k.reverse { ~w } else { w }
 }
 
 /// The month `d[from..to]` starts with and where its name ends: 1 to 12, or 0 and the first
@@ -176,7 +259,7 @@ pub fn month_of(p: Plan, d: [u8], from: u64, to: u64) -> (u8, u64) {
 }
 
 /// The text of a key after `-d`, `-i` and `-f`, into `out`.
-priv fn translate(p: Plan, k: Key, d: [u8], mut out: std.bytes.Bytes) {
+pub fn translate(p: Plan, k: Key, d: [u8], mut out: std.bytes.Bytes) {
     let c = p.locale.classes
     for b in d {
         let i = b.to_u64()
@@ -212,23 +295,12 @@ priv fn push_text(p: Plan, text: [u8], closed: bool, mut s: Scratch, mut out: st
 priv fn push_key(p: Plan, k: Key, d: [u8], from: u64, to: u64, closed: bool, mut s: Scratch, mut out: std.bytes.Bytes) needs { bsort.locale.C } {
     let start = key_start(p, k, d, from, to)
     let end = std.num.max(start, key_end(p, k, d, from, to))
-    let plain = k.skip == .Nothing && !k.fold
-    let numeric = k.kind == .Numeric || k.kind == .Human || k.kind == .General || k.kind == .Month
-    // Folding case can't change these, except that it turns a lower-case unit into a real one.
-    if numeric {
-        match k.kind {
-            .Numeric => bsort.number.encode(d, skip_blanks(p, d, start, end), end, p.locale.punct, mut out)
-            .Human => {
-                let at = skip_blanks(p, d, start, end)
-                out.push_byte(bsort.number.unit_byte(d, at, end, p.locale.punct, k.fold))
-                bsort.number.encode(d, at, end, p.locale.punct, mut out)
-            }
-            .General => bsort.float.encode(d, start, end, p.locale.punct.point, mut out)
-            _ => out.push_byte(month_of(p, d, start, end).0)
-        }
+    // Folding case can't change numbers, except that it turns a lower-case unit into a real one.
+    if k.kind == .Numeric || k.kind == .Human || k.kind == .General || k.kind == .Month {
+        push_number(p, k, d, start, end, mut out)
         return
     }
-    if plain {
+    if k.skip == .Nothing && !k.fold {
         push_words(p, k.kind, d[start..end], closed, mut s, mut out)
         return
     }
@@ -237,6 +309,20 @@ priv fn push_key(p: Plan, k: Key, d: [u8], from: u64, to: u64, closed: bool, mut
     translate(p, k, d[start..end], mut text)
     push_words(p, k.kind, text.view_of(), closed, mut s, mut out)
     s.text = text
+}
+
+/// Appends a key that compares what `d[start..end]` says as a number or a month.
+priv fn push_number(p: Plan, k: Key, d: [u8], start: u64, end: u64, mut out: std.bytes.Bytes) {
+    match k.kind {
+        .Numeric => bsort.number.encode(d, skip_blanks(p, d, start, end), end, p.locale.punct, mut out)
+        .Human => {
+            let at = skip_blanks(p, d, start, end)
+            out.push_byte(bsort.number.unit_byte(d, at, end, p.locale.punct, k.fold))
+            bsort.number.encode(d, at, end, p.locale.punct, mut out)
+        }
+        .General => bsort.float.encode(d, start, end, p.locale.punct.point, mut out)
+        _ => out.push_byte(month_of(p, d, start, end).0)
+    }
 }
 
 /// Appends a key that compares characters rather than numbers.
@@ -260,15 +346,15 @@ priv fn push_words(p: Plan, kind: Kind, text: [u8], closed: bool, mut s: Scratch
     }
 }
 
-/// The whole normal key of a line, in `out`.
-pub fn encode_all(p: Plan, line: [u8], mut s: Scratch, mut out: std.bytes.Bytes) needs { bsort.locale.C } {
+/// The whole normal key of the line `d[from..to]`, in `out`. 64 bytes past it must be readable.
+pub fn encode_all(p: Plan, d: [u8], from: u64, to: u64, mut s: Scratch, mut out: std.bytes.Bytes) needs { bsort.locale.C } {
     out.clear()
-    if !p.is_plain() { encode(p, line, 0, line.len(), mut s, mut out) }
-    if p.is_plain() || p.has_tail() { out.push_bytes(line) }
+    if !p.is_plain() { encode(p, d, from, to, mut s, mut out) }
+    if p.is_plain() || p.has_tail() { out.push_bytes(d[from..to]) }
 }
 
 /// Appends the normal key of the line `d[from..to]`, less the line itself where [[Plan.has_tail]].
-pub fn encode(p: Plan, d: [u8], from: u64, to: u64, mut s: Scratch, mut out: std.bytes.Bytes) needs { bsort.locale.C } {
+priv fn encode(p: Plan, d: [u8], from: u64, to: u64, mut s: Scratch, mut out: std.bytes.Bytes) needs { bsort.locale.C } {
     let n = p.keys.len()
     for i in 0..n {
         let k = p.keys[i]
@@ -281,6 +367,24 @@ pub fn encode(p: Plan, d: [u8], from: u64, to: u64, mut s: Scratch, mut out: std
     let at = out.len()
     push_text(p, d[from..to], p.last_reverse, mut s, mut out)
     if p.last_reverse { flip(mut out, at) }
+}
+
+/// Appends the key of one stage, of the line `d[from..to]`. No such key is a prefix of another.
+pub fn encode_stage(p: Plan, stage: u64, d: [u8], from: u64, to: u64, mut s: Scratch, mut out: std.bytes.Bytes) needs { bsort.locale.C } {
+    let at = out.len()
+    if stage < p.keys.len() { push_key(p, p.keys[stage], d, from, to, true, mut s, mut out) } else { push_text(p, d[from..to], true, mut s, mut out) }
+    if p.is_reverse(stage) { flip(mut out, at) }
+}
+
+/// Appends the key of the text `d[from..to]`, which [[range_of]] found in a line and [[translate]]
+/// went over. It orders forwards even if the stage doesn't.
+pub fn encode_text(p: Plan, stage: u64, d: [u8], from: u64, to: u64, mut s: Scratch, mut out: std.bytes.Bytes) needs { bsort.locale.C } {
+    if stage >= p.keys.len() { return push_text(p, d[from..to], true, mut s, mut out) }
+    let k = p.keys[stage]
+    match k.kind {
+        .Text | .Version | .Random => push_words(p, k.kind, d[from..to], true, mut s, mut out)
+        _ => push_number(p, k, d, from, to, mut out)
+    }
 }
 
 /// Inverts the bytes from `at` on, which reverses how they order.

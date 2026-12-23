@@ -1,9 +1,11 @@
 /// Splitting lines into buckets that can sort alone.
 ///
-/// A sample of lines gives a prefix that nearly every normal key shares and splitters for the
+/// A sample of lines gives a prefix that nearly every line's text shares and splitters for the
 /// eight bytes after it. Each worker then makes one pass over its share of the text: find a line,
 /// compute those eight bytes, append a record to the right bucket. Lines without the prefix are
 /// rare, and go to a bucket before or after everything else.
+///
+/// A bucket that is still too big is split again by the bytes that follow, or by the next stage.
 namespace bsort.level
 
 const LOG_BUCKETS: u64 = 8
@@ -18,60 +20,78 @@ pub const BUCKETS: u64 = 259
 /// Lines sampled per level.
 const SAMPLE: u64 = 4096
 
-/// How a record's key comes from its line.
+/// How a stage gets eight ordering bytes out of a line.
 @derive(Copy, Eq)
 pub enum Head {
     /// The line's bytes.
     Line
-    /// The first key's own bytes, which is a prefix of its encoding in all but escapes.
-    Field
-    /// The first key's number.
+    /// The bytes of the key's text.
+    Text
+    /// The key's number.
     Number
-    /// The first key's unit and most of its number.
-    Units
-    /// The encoded normal key.
+    /// A code per character of the text.
+    Codes
+    /// The key as [[bsort.key.encode_stage]] writes it.
     Encoded
+    /// There is nothing left to compare.
+    Nothing
+}
+
+/// The cheapest head for a stage.
+pub fn head_of(p: bsort.key.Plan, al: bsort.collate.Alphabet, stage: u64) -> Head {
+    if stage == p.end_stage() { return .Nothing }
+    let text: Head = if al.on { .Codes } else if p.locale.collates { .Encoded } else { .Text }
+    if stage == p.line_stage() { return if text == .Text { .Line } else { text } }
+    match p.keys[stage].kind {
+        .Numeric | .Human => .Number
+        .Text => text
+        _ => .Encoded
+    }
 }
 
 pub struct Level {
-    pub head: Head
-    /// Bytes every record but the outliers shares, skipped in its key.
-    pub prefix: Vec<u8>
+    pub stage: u64
+    head: Head
+    /// All ones if the stage orders backwards and the head doesn't know.
+    flip: u64
+    translates: bool
+    /// Bytes or codes every text but the outliers starts with, skipped in its key.
+    prefix: Vec<u8>
+    /// For codes: if `quick`, text that starts with these bytes has exactly that prefix.
+    raw: Vec<u8>
+    quick: bool
+    gate: Gate
     /// Splitters as an implicit search tree, root at 1.
     tree: [u64; 256]
     /// The same splitters in order.
     splitters: Vec<u64>
 }
 
-/// What still orders records whose keys are equal.
+/// What nearly all lines have in the stage before. The others are outliers.
+priv struct Gate { on: bool, stage: u64, translates: bool, text: Vec<u8>, key: Vec<u8> }
+
+priv fn Gate.open() -> Gate { Gate { on: false, stage: 0, translates: false, text: [], key: [] } }
+
+/// What still orders records whose keys are equal: this stage and those after it.
 @derive(Copy, Eq)
-pub enum Rest {
-    /// Nothing but where they came in the input.
-    Order
-    /// The lines, which share this many bytes or all of themselves.
-    Lines { shared: u64 }
-    /// The normal keys, which share this many bytes or all of themselves.
-    Keys { shared: u64 }
+pub struct Rest {
+    pub stage: u64
+    /// Bytes their texts share, or all of themselves. Not for codes.
+    pub shared: u64
+    /// Codes can't tell them apart.
+    pub coded: bool
 }
 
 pub fn Level.rest(lv: Level, p: bsort.key.Plan, bucket: u64, key: u64) -> Rest {
-    let odd = bucket == LOW || bucket == HIGH
+    if bucket == LOW || bucket == HIGH { return Rest { stage: if lv.gate.on { lv.gate.stage } else { lv.stage }, shared: 0, coded: false } }
+    if lv.head == .Nothing { return Rest { stage: lv.stage, shared: 0, coded: false } }
+    let done = bucket == EXACT || (lv.head == .Number && bsort.number.is_exact(key ^ lv.flip))
+    if done { return Rest { stage: p.next_stage(lv.stage), shared: 0, coded: false } }
     match lv.head {
-        .Line => if bucket == EXACT { .Order } else { .Lines { shared: if odd { 8 } else { lv.prefix.len() + 8 } } }
-        .Encoded => if bucket == EXACT { .Order } else { .Keys { shared: if odd { 8 } else { lv.prefix.len() + 8 } } }
-        .Number => {
-            let k = p.keys[0]
-            if p.keys.len() > 1 || !bsort.number.is_exact(if k.reverse { ~key } else { key }) { return .Keys { shared: 0 } }
-            after_only_key(p)
-        }
-        .Field => if bucket == EXACT && p.keys.len() == 1 { after_only_key(p) } else { .Keys { shared: 0 } }
-        .Units => .Keys { shared: 0 }
+        .Line | .Text => Rest { stage: lv.stage, shared: lv.prefix.len() + 8, coded: false }
+        .Codes => Rest { stage: lv.stage, shared: 0, coded: bsort.collate.is_final(key ^ lv.flip) }
+        _ => Rest { stage: lv.stage, shared: 0, coded: true }
     }
-}
-
-/// What orders lines whose one and only key is equal.
-priv fn after_only_key(p: bsort.key.Plan) -> Rest {
-    if !p.last_resort { .Order } else if p.has_tail() { .Lines { shared: 0 } } else { .Keys { shared: 0 } }
 }
 
 /// Whether every record in the bucket has the same key.
@@ -84,13 +104,37 @@ pub fn Level.is_single(lv: Level, bucket: u64) -> bool {
     i < SPLITTERS && lv.splitters[i] == lo + 1
 }
 
-/// How to split a bucket that is too big to sort alone.
-pub fn Level.deeper(lv: Level, p: bsort.key.Plan, bucket: u64, key: u64) -> Head {
-    if !lv.is_single(bucket) { return lv.head }
-    match lv.rest(p, bucket, key) {
-        .Lines { shared: _ } => .Line
-        _ => .Encoded
+/// Plans how to split a bucket that is too big to sort alone, given a sample of its lines and the
+/// key of one.
+pub fn Level.deeper(lv: Level, p: bsort.key.Plan, al: bsort.collate.Alphabet, d: [u8], bucket: u64, key: u64, sample: Vec<u64>) -> Level needs { bsort.locale.C } {
+    let r = lv.rest(p, bucket, key)
+    if bucket == LOW || bucket == HIGH || r.stage != lv.stage { return Level.plan(p, al, r.stage, head_of(p, al, r.stage), Gate.open(), d, sample) }
+    if !lv.is_single(bucket) { return Level.plan(p, al, lv.stage, lv.head, Gate.open(), d, sample) }
+    let gate = Gate.around(p, lv.stage, d, sample)
+    if gate.on {
+        let next = p.next_stage(lv.stage)
+        return Level.plan(p, al, next, head_of(p, al, next), gate, d, sample)
     }
+    Level.plan(p, al, lv.stage, if r.coded || lv.head == .Number { .Encoded } else { lv.head }, gate, d, sample)
+}
+
+/// A gate for what all sampled lines have in a stage, or an open one if they differ.
+priv fn Gate.around(p: bsort.key.Plan, stage: u64, d: [u8], sample: Vec<u64>) -> Gate needs { bsort.locale.C } {
+    let g = Gate { on: true, stage, translates: p.translates(stage), text: [], key: [] }
+    let w = Placer.new()
+    for i in 0..sample.len() {
+        let from = bsort.record.start_of(sample[i])
+        let to = bsort.record.end_of(d, p.delim, sample[i])
+        let (a, b) = w.find(p, stage, g.translates, d, from, to)
+        let text: [u8] = if g.translates { w.text.view_range(a, b) } else { d[a..b] }
+        if i == 0 {
+            g.text.push_bytes(text)
+            w.enc.clear()
+            bsort.key.encode_stage(p, stage, d, from, to, mut w.scratch, mut w.enc)
+            g.key.push_bytes(w.enc.view_of())
+        } else if !std.bytes.eq(text, g.text) { return Gate.open() }
+    }
+    g
 }
 
 @inline(always) @overflow(wrap)
@@ -127,90 +171,89 @@ priv fn choose(sample: Vec<u64>) -> Vec<u64> {
     out
 }
 
-/// The cheapest way to get eight ordering bytes out of a line.
-pub fn head_of(p: bsort.key.Plan) -> Head {
-    if p.is_plain() { return .Line }
-    if p.keys.is_empty() { return .Encoded }
-    let k = p.keys[0]
-    match k.kind {
-        .Numeric => .Number
-        .Human => .Units
-        .Text => if k.skip == .Nothing && !k.fold && !k.reverse && !p.locale.collates { .Field } else { .Encoded }
-        _ => .Encoded
+/// Reads the sampled lines and decides how to split by a stage.
+priv fn Level.plan(p: bsort.key.Plan, al: bsort.collate.Alphabet, stage: u64, head: Head, move gate: Gate, d: [u8], sample: Vec<u64>) -> Level needs { bsort.locale.C } {
+    // Encoding a stage takes care of its direction.
+    let flips = stage < p.end_stage() && p.is_reverse(stage) && (head == .Line || head == .Text || head == .Codes)
+    let lv = Level {
+        stage, head, flip: if flips { std.u64.MAX } else { 0 }, translates: head != .Encoded && p.translates(stage),
+        prefix: [], raw: [], quick: false, gate, tree: [0; 256], splitters: [],
     }
-}
-
-/// The part of the line `d[from..to]` that `head` reads its bytes from, as offsets into `d`, or
-/// into `s.key` for an encoded key.
-@inline(always)
-priv fn source(p: bsort.key.Plan, head: Head, d: [u8], from: u64, to: u64, mut s: bsort.key.Scratch, mut enc: std.bytes.Bytes) -> (u64, u64) needs { bsort.locale.C } {
-    match head {
-        .Line => (from, to)
-        .Encoded => {
-            enc.clear()
-            bsort.key.encode(p, d, from, to, mut s, mut enc)
-            if p.has_tail() { enc.push_bytes(d[from..to]) }
-            let n = enc.len()
-            enc.resize(n + bsort.record.PAD, 0)
-            (0, n)
-        }
-        _ => {
-            let k = p.keys[0]
-            let start = bsort.key.key_start(p, k, d, from, to)
-            let end = bsort.key.key_end(p, k, d, from, to)
-            (start, if end < start { start } else { end })
-        }
-    }
-}
-
-/// Eight bytes that order the number at `d[from..to]`.
-@inline @overflow(wrap)
-priv fn number_head(p: bsort.key.Plan, head: Head, d: [u8], from: u64, to: u64) -> u64 {
-    let at = bsort.key.skip_blanks(p, d, from, to)
-    let k = p.keys[0]
-    let n = bsort.number.head(d, at, to, p.locale.punct)
-    let w = if head == .Number { n } else {
-        (bsort.number.unit_byte(d, at, to, p.locale.punct, k.fold).to_u64() << 56) | (n >> 8)
-    }
-    if k.reverse { ~w } else { w }
-}
-
-/// Reads the sampled lines and decides how to split.
-pub fn Level.plan(p: bsort.key.Plan, head: Head, d: [u8], delim: u8, sample: Vec<u64>) -> Level needs { bsort.locale.C } {
-    let s = bsort.key.Scratch.new()
-    let enc = std.bytes.Bytes.new()
-    let prefix: Vec<u8> = []
-    let numeric = head == .Number || head == .Units
-    if !numeric {
-        let first = true
-        for loc in sample {
-            let (from, to) = source(p, head, d, bsort.record.start_of(loc), bsort.record.end_of(d, delim, loc), mut s, mut enc)
-            let text: [u8] = if head == .Encoded { enc.view_of()[from..to] } else { d[from..to] }
-            if first {
-                prefix.push_bytes(text)
-                first = false
-            } else {
-                let n = std.bytes.common_prefix_len(prefix, text)
-                prefix.truncate(n)
-            }
-            if prefix.is_empty() { break }
-        }
-    }
+    // A number's head is backwards already, but [[Level.rest]] has to know.
+    if head == .Number && p.is_reverse(stage) { lv.flip = std.u64.MAX }
+    let w = Placer.new()
+    if head != .Number && head != .Nothing { w.find_prefix(p, al, d, sample, mut lv) }
     let keys: Vec<u64> = Vec.with_capacity(sample.len())
-    let depth = prefix.len()
     for loc in sample {
-        let from = bsort.record.start_of(loc)
-        let to = bsort.record.end_of(d, delim, loc)
-        let (a, b) = source(p, head, d, from, to, mut s, mut enc)
-        if numeric { keys.push(number_head(p, head, d, a, b)) } else if b - a > depth {
-            keys.push(bsort.record.chunk(if head == .Encoded { enc.view_of() } else { d }, a + depth, b))
-        }
+        let (bucket, key) = w.key_of(p, al, lv, d, bsort.record.start_of(loc), bsort.record.end_of(d, p.delim, loc))
+        if bucket == FIRST { keys.push(key) }
     }
     keys.sort_u64()
-    let splitters = choose(keys)
-    let tree: [u64; 256] = [0; 256]
-    plant(mut tree, splitters, 1, 0, SPLITTERS)
-    Level { head, prefix, tree, splitters }
+    lv.splitters = choose(keys)
+    plant(mut lv.tree, lv.splitters, 1, 0, SPLITTERS)
+    lv
+}
+
+/// How to split all lines, given a sample of them.
+pub fn Level.first(p: bsort.key.Plan, al: bsort.collate.Alphabet, d: [u8], sample: Vec<u64>) -> Level needs { bsort.locale.C } {
+    Level.plan(p, al, 0, head_of(p, al, 0), Gate.open(), d, sample)
+}
+
+/// Bytes and codes of a prefix worth skipping.
+const MAX_RAW: u64 = 1 << 10
+const MAX_CODES: u64 = 1 << 12
+/// Looking closer at every line takes this many more codes to be worth it.
+const MIN_GAIN: u64 = 4
+
+/// Finds what the texts of the sampled lines all start with.
+priv fn Placer.find_prefix(mut w: Placer, p: bsort.key.Plan, al: bsort.collate.Alphabet, d: [u8], sample: Vec<u64>, mut lv: Level) needs { bsort.locale.C } {
+    let codes = lv.head == .Codes
+    // Bytes they share, and then for codes, codes they share.
+    let common: Vec<u8> = []
+    let high = false
+    for i in 0..sample.len() {
+        let (a, b) = w.source(p, lv, d, bsort.record.start_of(sample[i]), bsort.record.end_of(d, p.delim, sample[i]))
+        let src: [u8] = if lv.head == .Encoded { w.enc.view_of() } else if lv.translates { w.text.view_of() } else { d }
+        if i == 0 {
+            common.push_bytes(src[a..b])
+            if codes { al.push_codes(p.locale, src, a, b, MAX_CODES, mut lv.prefix) }
+            continue
+        }
+        let n = std.bytes.common_prefix_len(common, src[a..b])
+        if n < common.len() {
+            high = common[n] >= 0x80
+            common.truncate(n)
+        }
+        if a + n < b && src[a + n] >= 0x80 { high = true }
+        if codes && !lv.prefix.is_empty() {
+            w.codes.clear()
+            al.push_codes(p.locale, src, a, b, lv.prefix.len(), mut w.codes)
+            let shared = std.bytes.common_prefix_len(lv.prefix, w.codes)
+            lv.prefix.truncate(shared)
+        }
+        if common.is_empty() && lv.prefix.is_empty() { break }
+    }
+    if !codes {
+        lv.prefix = common
+        return
+    }
+    let n = lv.prefix.len()
+    if n > 0 && lv.prefix[n - 1] & 1 == 1 { lv.prefix.truncate(n - 1) }
+    if common.len() > MAX_RAW {
+        high = common[MAX_RAW] >= 0x80
+        common.truncate(MAX_RAW)
+    }
+    common.truncate(al.boundary(common, common.len(), high))
+    w.codes.clear()
+    al.push_codes(p.locale, common, 0, common.len(), MAX_CODES, mut w.codes)
+    let m = w.codes.len()
+    // Codes end early at a rare character or a NUL.
+    let whole = (m == 0 || w.codes[m - 1] & 1 == 0) && std.bytes.find_byte(common, 0, common.len(), 0) == common.len()
+    if whole && m <= lv.prefix.len() && lv.prefix.len() - m < MIN_GAIN {
+        lv.prefix.truncate(m)
+        lv.raw = common
+        lv.quick = true
+    }
 }
 
 /// Records per block of a pool.
@@ -287,47 +330,103 @@ pub fn Pool.gather(q: Pool, bucket: u64, from: u64, to: u64, mut out: Vec<bsort.
 pub struct Placer {
     scratch: bsort.key.Scratch
     enc: std.bytes.Bytes
+    text: std.bytes.Bytes
+    codes: Vec<u8>
 }
 
 pub fn Placer.new() -> Placer {
-    Placer { scratch: bsort.key.Scratch.new(), enc: std.bytes.Bytes.new() }
+    Placer { scratch: bsort.key.Scratch.new(), enc: std.bytes.Bytes.new(), text: std.bytes.Bytes.new(), codes: [] }
+}
+
+/// The text a stage compares, as offsets into the line's text, or into `w.text` if the stage
+/// translates it.
+@inline(always)
+priv fn Placer.find(mut w: Placer, p: bsort.key.Plan, stage: u64, translates: bool, d: [u8], from: u64, to: u64) -> (u64, u64) {
+    let (a, b) = bsort.key.range_of(p, stage, d, from, to)
+    if !translates { return (a, b) }
+    w.text.clear()
+    bsort.key.translate(p, p.keys[stage], d[a..b], mut w.text)
+    let n = w.text.len()
+    w.text.resize(n + bsort.record.PAD, 0)
+    (0, n)
+}
+
+/// What the level compares of a line, as offsets into the line's text, or into `w.enc` for encoded
+/// keys and `w.text` for translated ones.
+@inline(always)
+priv fn Placer.source(mut w: Placer, p: bsort.key.Plan, lv: Level, d: [u8], from: u64, to: u64) -> (u64, u64) needs { bsort.locale.C } {
+    if lv.head == .Line { return (from, to) }
+    if lv.head != .Encoded { return w.find(p, lv.stage, lv.translates, d, from, to) }
+    w.enc.clear()
+    bsort.key.encode_stage(p, lv.stage, d, from, to, mut w.scratch, mut w.enc)
+    let n = w.enc.len()
+    w.enc.resize(n + bsort.record.PAD, 0)
+    (0, n)
+}
+
+/// A line's key, and its bucket if that is [[LOW]], [[EXACT]] or [[HIGH]]. Otherwise [[FIRST]].
+@inline(always) @overflow(wrap)
+priv fn Placer.key_of(mut w: Placer, p: bsort.key.Plan, al: bsort.collate.Alphabet, lv: Level, d: [u8], from: u64, to: u64) -> (u64, u64) needs { bsort.locale.C } {
+    if lv.gate.on {
+        let (bucket, key) = w.try_gate(p, lv.gate, d, from, to)
+        if bucket != FIRST { return (bucket, key) }
+    }
+    if lv.head == .Nothing { return (EXACT, 0) }
+    let (a, b) = w.source(p, lv, d, from, to)
+    if lv.head == .Number { return (FIRST, bsort.key.number_head(p, p.keys[lv.stage], d, a, b)) }
+    let src: [u8] = if lv.head == .Encoded { w.enc.view_of() } else if lv.translates { w.text.view_of() } else { d }
+    if lv.head == .Codes {
+        if lv.prefix.is_empty() { return (FIRST, al.codes(p.locale, src, a, b) ^ lv.flip) }
+        let n = lv.raw.len()
+        if lv.quick && b - a >= n && (b - a == n || src[a + n] < 0x80) && std.bytes.eq(src[a..a + n], lv.raw) {
+            return (FIRST, al.codes(p.locale, src, a + n, b) ^ lv.flip)
+        }
+        w.codes.clear()
+        al.push_codes(p.locale, src, a, b, lv.prefix.len(), mut w.codes)
+        if !std.bytes.eq(w.codes, lv.prefix) { return outlier(lv, w.codes, al.codes(p.locale, src, a, b)) }
+        return (FIRST, al.codes_after(p.locale, src, a, b, lv.prefix.len()) ^ lv.flip)
+    }
+    let n = lv.prefix.len()
+    if b - a < n || (n > 0 && !std.bytes.eq(src[a..a + n], lv.prefix)) { return outlier(lv, src[a..b], bsort.record.chunk(src, a, b)) }
+    // The prefix alone comes first, or last if the order is reversed.
+    if b - a == n && lv.flip == 0 { return (EXACT, 0) }
+    (FIRST, bsort.record.chunk(src, a + n, b) ^ lv.flip)
+}
+
+/// Where a text goes that doesn't start with the prefix.
+@inline(never)
+priv fn outlier(lv: Level, text: [u8], key: u64) -> (u64, u64) {
+    let low = std.bytes.cmp(text, lv.prefix) == .Less
+    (if low == (lv.flip == 0) { LOW } else { HIGH }, key ^ lv.flip)
+}
+
+/// Whether a line has what the gate asks for: [[FIRST]], or else its bucket and key.
+@inline @overflow(wrap)
+priv fn Placer.try_gate(mut w: Placer, p: bsort.key.Plan, g: Gate, d: [u8], from: u64, to: u64) -> (u64, u64) needs { bsort.locale.C } {
+    let (a, b) = w.find(p, g.stage, g.translates, d, from, to)
+    if std.bytes.eq(if g.translates { w.text.view_range(a, b) } else { d[a..b] }, g.text) { return (FIRST, 0) }
+    w.enc.clear()
+    bsort.key.encode_stage(p, g.stage, d, from, to, mut w.scratch, mut w.enc)
+    let n = w.enc.len()
+    let bucket = match std.bytes.cmp(w.enc.view_of(), g.key) {
+        .Less => LOW
+        .Equal => return (FIRST, 0)
+        .Greater => HIGH
+    }
+    w.enc.resize(n + bsort.record.PAD, 0)
+    (bucket, bsort.record.chunk(w.enc.view_of(), 0, n))
 }
 
 /// Puts the line `d[from..to]` in its bucket.
 @inline(always) @overflow(wrap)
-pub fn Placer.place(mut w: Placer, p: bsort.key.Plan, lv: Level, d: [u8], from: u64, to: u64, mut q: Pool) needs { bsort.locale.C } {
-    let loc = bsort.record.locate(from, to)
-    if lv.head == .Number || lv.head == .Units {
-        let (a, b) = source(p, lv.head, d, from, to, mut w.scratch, mut w.enc)
-        let k = number_head(p, lv.head, d, a, b)
-        put(mut q, classify(lv.tree, k), bsort.record.Rec { key: k, loc })
-        return
-    }
-    let (a, b) = source(p, lv.head, d, from, to, mut w.scratch, mut w.enc)
-    let src: [u8] = if lv.head == .Encoded { w.enc.view_of() } else { d }
-    let depth = lv.prefix.len()
-    if b - a <= depth || (depth > 0 && !std.bytes.eq(src[a..a + depth], lv.prefix)) {
-        odd(lv, src, a, b, loc, mut q)
-        return
-    }
-    let k = bsort.record.chunk(src, a + depth, b)
-    put(mut q, classify(lv.tree, k), bsort.record.Rec { key: k, loc })
-}
-
-/// Places a line that isn't longer than the prefix or doesn't start with it.
-@inline(never)
-priv fn odd(lv: Level, src: [u8], a: u64, b: u64, loc: u64, mut q: Pool) {
-    let bucket = match std.bytes.cmp(src[a..b], lv.prefix) {
-        .Less => LOW
-        .Equal => EXACT
-        .Greater => HIGH
-    }
-    put(mut q, bucket, bsort.record.Rec { key: bsort.record.chunk(src, a, b), loc })
+priv fn Placer.place(mut w: Placer, p: bsort.key.Plan, al: bsort.collate.Alphabet, lv: Level, d: [u8], from: u64, to: u64, mut q: Pool) needs { bsort.locale.C } {
+    let (bucket, key) = w.key_of(p, al, lv, d, from, to)
+    put(mut q, if bucket == FIRST { classify(lv.tree, key) } else { bucket }, bsort.record.Rec { key, loc: bsort.record.locate(from, to) })
 }
 
 /// Places every line of `d[from..to]`, which ends with a delimiter.
 @overflow(wrap)
-pub fn Placer.place_text(mut w: Placer, p: bsort.key.Plan, lv: Level, d: [u8], from: u64, to: u64, mut q: Pool) needs { bsort.locale.C } {
+pub fn Placer.place_text(mut w: Placer, p: bsort.key.Plan, al: bsort.collate.Alphabet, lv: Level, d: [u8], from: u64, to: u64, mut q: Pool) needs { bsort.locale.C } {
     let start = from
     let at = from
     while at < to {
@@ -335,7 +434,7 @@ pub fn Placer.place_text(mut w: Placer, p: bsort.key.Plan, lv: Level, d: [u8], f
         if to - at < 64 { m &= (1 << (to - at)) - 1 }
         while m != 0 {
             let end = at + m.trailing_zeros()
-            w.place(p, lv, d, start, end, mut q)
+            w.place(p, al, lv, d, start, end, mut q)
             start = end + 1
             m &= m - 1
         }
@@ -344,7 +443,7 @@ pub fn Placer.place_text(mut w: Placer, p: bsort.key.Plan, lv: Level, d: [u8], f
 }
 
 /// Places the lines another pool holds in one bucket.
-pub fn Placer.place_bucket(mut w: Placer, p: bsort.key.Plan, lv: Level, d: [u8], from: Pool, bucket: u64, mut q: Pool) needs { bsort.locale.C } {
+pub fn Placer.place_bucket(mut w: Placer, p: bsort.key.Plan, al: bsort.collate.Alphabet, lv: Level, d: [u8], from: Pool, bucket: u64, mut q: Pool) needs { bsort.locale.C } {
     let block = from.first[bucket]
     let left = from.count[bucket]
     while block != NO_BLOCK && left > 0 {
@@ -352,7 +451,7 @@ pub fn Placer.place_bucket(mut w: Placer, p: bsort.key.Plan, lv: Level, d: [u8],
         let n = std.num.min(BLOCK, left)
         for i in base..base + n {
             let loc = from.recs[i].loc
-            w.place(p, lv, d, bsort.record.start_of(loc), bsort.record.end_of(d, p.delim, loc), mut q)
+            w.place(p, al, lv, d, bsort.record.start_of(loc), bsort.record.end_of(d, p.delim, loc), mut q)
         }
         left -= n
         block = from.next[block.to_u64()]

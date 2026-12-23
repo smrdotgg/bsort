@@ -21,19 +21,6 @@ priv struct Round {
     pools: Vec<bsort.level.Pool>
 }
 
-/// Buffers one worker reuses from piece to piece.
-priv struct Desk {
-    recs: Vec<bsort.record.Rec>
-    order: Vec<bsort.record.Rec>
-    refs: Vec<bsort.record.Ref>
-    keys: std.bytes.Bytes
-    scratch: bsort.key.Scratch
-}
-
-priv fn Desk.new() -> Desk {
-    Desk { recs: [], order: [], refs: [], keys: std.bytes.Bytes.new(), scratch: bsort.key.Scratch.new() }
-}
-
 /// Sorts the lines of `d[0..n]` into `out` and gives it back. The last line has its delimiter, and
 /// [[bsort.record.PAD]] more bytes can be read. `lines` is about how many lines there are.
 pub fn sort(p: bsort.key.Plan, d: [u8], n: u64, lines: u64, workers: u64, move out: bsort.sink.Sink) -> bsort.sink.Sink needs { std.tasks.Tasks, std.os.Libc, bsort.locale.C } fails { std.os.Errno } {
@@ -43,19 +30,23 @@ pub fn sort(p: bsort.key.Plan, d: [u8], n: u64, lines: u64, workers: u64, move o
     let pieces: Vec<Piece> = []
     let cuts = share(d, n, p.delim, w)
     let sample = bsort.level.sample_text(d, n, p.delim)
-    let level = bsort.level.Level.plan(p, bsort.level.head_of(p), d, p.delim, sample)
+    let al = match p.locale.tables {
+        .Some(t) => bsort.collate.Alphabet.of(t, p.locale.utf8, d, p.delim, sample)
+        .None => bsort.collate.Alphabet.none()
+    }
+    let level = bsort.level.Level.first(p, al, d, sample)
     let pools = std.tasks.run_workers(w) { i =>
         let q = bsort.level.Pool.new(lines / w + lines / w / 8)
         let place = bsort.level.Placer.new()
-        place.place_text(p, level, d, cuts[i], cuts[i + 1], mut q)
+        place.place_text(p, al, level, d, cuts[i], cuts[i + 1], mut q)
         q
     }
     let count: u64 = 0
     for q in pools { count += q.total() }
     rounds.push(Round { level, pools })
-    arrange(p, d, 0, count, w, 0, mut rounds, mut pieces)
+    arrange(p, al, d, 0, count, w, 0, mut rounds, mut pieces)
     if p.backwards { pieces.reverse() }
-    emit(p, d, rounds, pieces, w, move out)?
+    emit(p, al, d, rounds, pieces, w, move out)?
 }
 
 /// Where to cut the text into `w` shares of whole lines, about equal in bytes.
@@ -68,14 +59,14 @@ pub fn share(d: [u8], n: u64, delim: u8, w: u64) -> Vec<u64> {
 
 /// Lists the pieces of a round in key order, splitting buckets that would keep one worker busy
 /// long after the others are done.
-priv fn arrange(p: bsort.key.Plan, d: [u8], round: u64, total: u64, w: u64, depth: u64, mut rounds: Vec<Round>, mut pieces: Vec<Piece>) needs { std.tasks.Tasks, bsort.locale.C } {
+priv fn arrange(p: bsort.key.Plan, al: bsort.collate.Alphabet, d: [u8], round: u64, total: u64, w: u64, depth: u64, mut rounds: Vec<Round>, mut pieces: Vec<Piece>) needs { std.tasks.Tasks, bsort.locale.C } {
     for bucket in 0..bsort.level.BUCKETS {
         let count: u64 = 0
         for q in rounds[round].pools { count += q.count[bucket] }
         if count == 0 { continue }
         let key = rounds[round].key_in(bucket)
         let single = rounds[round].level.is_single(bucket)
-        if single && rounds[round].level.rest(p, bucket, key) == .Order {
+        if single && rounds[round].level.rest(p, bucket, key).stage == p.end_stage() {
             // Already in order, so any cut will do.
             if p.unique { count = 1 }
             let at: u64 = 0
@@ -90,18 +81,17 @@ priv fn arrange(p: bsort.key.Plan, d: [u8], round: u64, total: u64, w: u64, dept
             pieces.push(Piece { round, bucket, from: 0, to: count })
             continue
         }
-        let head = rounds[round].level.deeper(p, bucket, key)
         let sample = bsort.level.sample_bucket(rounds[round].pools, bucket, count)
-        let level = bsort.level.Level.plan(p, head, d, p.delim, sample)
+        let level = rounds[round].level.deeper(p, al, d, bucket, key, sample)
         let pools = std.tasks.run_workers(rounds[round].pools.len()) { i =>
             let from = rounds[round].pools[i]
             let q = bsort.level.Pool.new(from.count[bucket])
             let place = bsort.level.Placer.new()
-            place.place_bucket(p, level, d, from, bucket, mut q)
+            place.place_bucket(p, al, level, d, from, bucket, mut q)
             q
         }
         rounds.push(Round { level, pools })
-        arrange(p, d, rounds.len() - 1, total, w, depth + 1, mut rounds, mut pieces)
+        arrange(p, al, d, rounds.len() - 1, total, w, depth + 1, mut rounds, mut pieces)
     }
 }
 
@@ -118,7 +108,7 @@ priv fn Round.key_in(r: Round, bucket: u64) -> u64 {
 }
 
 /// Sorts one piece's records into `k.recs`.
-priv fn settle(p: bsort.key.Plan, d: [u8], r: Round, piece: Piece, mut k: Desk) needs { bsort.locale.C } {
+priv fn settle(p: bsort.key.Plan, al: bsort.collate.Alphabet, d: [u8], r: Round, piece: Piece, mut k: bsort.refine.Desk) needs { bsort.locale.C } {
     k.recs.clear()
     let seen: u64 = 0
     for q in r.pools {
@@ -131,62 +121,15 @@ priv fn settle(p: bsort.key.Plan, d: [u8], r: Round, piece: Piece, mut k: Desk) 
     }
     let n = k.recs.len()
     if r.level.is_single(piece.bucket) {
-        if r.level.rest(p, piece.bucket, k.recs[0].key) == .Order { return }
+        if r.level.rest(p, piece.bucket, k.recs[0].key).stage == p.end_stage() { return }
     } else { bsort.record.sort_keys(mut k.recs.view_of_mut()) }
     let i: u64 = 0
     while i < n {
         let j = i + 1
         let key = k.recs[i].key
         while j < n && k.recs[j].key == key { j += 1 }
-        if j - i > 1 { untie(p, d, r.level.rest(p, piece.bucket, key), i, j, mut k) }
+        if j - i > 1 { bsort.refine.refine(p, al, d, r.level.rest(p, piece.bucket, key), i, j, mut k) }
         i = j
-    }
-}
-
-/// Orders `k.recs[i..j]`, whose keys are equal.
-priv fn untie(p: bsort.key.Plan, d: [u8], rest: bsort.level.Rest, i: u64, j: u64, mut k: Desk) needs { bsort.locale.C } {
-    match rest {
-        .Order => {
-            for x in i..j { k.recs[x].key = k.recs[x].loc }
-            bsort.record.sort_keys(mut k.recs[i..j])
-            if p.unique { for x in i + 1..j { k.recs[x].loc = bsort.record.DROPPED } }
-        }
-        .Lines { shared } => {
-            let lines = bsort.record.Lines { d, delim: p.delim }
-            bsort.record.sort_strings(lines, mut k.recs[i..j], shared)
-            if p.unique {
-                let kept = k.recs[i].loc
-                for x in i + 1..j {
-                    let loc = k.recs[x].loc
-                    if bsort.record.same(lines, kept, loc) { k.recs[x].loc = bsort.record.DROPPED } else { kept = loc }
-                }
-            }
-        }
-        .Keys { shared } => untie_keys(p, d, shared, i, j, mut k)
-    }
-}
-
-priv fn untie_keys(p: bsort.key.Plan, d: [u8], shared: u64, i: u64, j: u64, mut k: Desk) needs { bsort.locale.C } {
-    k.keys.clear()
-    k.refs.clear()
-    k.order.clear()
-    for x in i..j {
-        let loc = k.recs[x].loc
-        let at = k.keys.len()
-        bsort.key.encode(p, d, bsort.record.start_of(loc), bsort.record.end_of(d, p.delim, loc), mut k.scratch, mut k.keys)
-        k.order.push(bsort.record.Rec { key: 0, loc: k.refs.len() })
-        k.refs.push(bsort.record.Ref { at, len: k.keys.len() - at, line: loc })
-    }
-    let used = k.keys.len()
-    k.keys.resize(used + bsort.record.PAD, 0)
-    let keys = bsort.record.Keys { keys: k.keys.view_of(), refs: k.refs, d, delim: p.delim, tail: p.has_tail() }
-    bsort.record.sort_strings(keys, mut k.order.view_of_mut(), shared)
-    let kept: u64 = 0
-    for x in 0..j - i {
-        let at = k.order[x].loc
-        let drop = p.unique && x > 0 && bsort.record.same(keys, kept, at)
-        if !drop { kept = at }
-        k.recs[i + x].loc = if drop { bsort.record.DROPPED } else { k.refs[at].line }
     }
 }
 
@@ -209,7 +152,7 @@ priv fn render(p: bsort.key.Plan, d: [u8], recs: [bsort.record.Rec], mut out: st
 }
 
 /// Sorts and renders all pieces, and hands the lines to `out` in order.
-priv fn emit(p: bsort.key.Plan, d: [u8], rounds: Vec<Round>, pieces: Vec<Piece>, w: u64, move out: bsort.sink.Sink) -> bsort.sink.Sink needs { std.tasks.Tasks, std.os.Libc, bsort.locale.C } fails { std.os.Errno } {
+priv fn emit(p: bsort.key.Plan, al: bsort.collate.Alphabet, d: [u8], rounds: Vec<Round>, pieces: Vec<Piece>, w: u64, move out: bsort.sink.Sink) -> bsort.sink.Sink needs { std.tasks.Tasks, std.os.Libc, bsort.locale.C } fails { std.os.Errno } {
     // Small pieces share a task.
     let starts: Vec<u64> = [0]
     let held: u64 = 0
@@ -224,36 +167,36 @@ priv fn emit(p: bsort.key.Plan, d: [u8], rounds: Vec<Round>, pieces: Vec<Piece>,
     starts.push(pieces.len())
     let tasks = starts.len() - 1
     if w == 1 || tasks == 1 {
-        let k = Desk.new()
+        let k = bsort.refine.Desk.new()
         let buf = std.bytes.Bytes.new()
         for i in 0..tasks {
             buf.clear()
-            fill(p, d, rounds, pieces.view_of()[starts[i]..starts[i + 1]], mut k, mut buf)
+            fill(p, al, d, rounds, pieces.view_of()[starts[i]..starts[i + 1]], mut k, mut buf)
             out.take(buf.view_of())?
         }
         return out
     }
     let q = bsort.queue.Queue.new(tasks, w, move out)
-    let results = std.tasks.run_workers(w) { _ => try { work(p, d, rounds, pieces, starts, q)? } }
+    let results = std.tasks.run_workers(w) { _ => try { work(p, al, d, rounds, pieces, starts, q)? } }
     let done = q.into_sink()
     for r in results { r? }
     done
 }
 
 /// One worker's share of [[emit]].
-priv fn work(p: bsort.key.Plan, d: [u8], rounds: Vec<Round>, pieces: Vec<Piece>, starts: Vec<u64>, q: bsort.queue.Queue) needs { std.os.Libc, bsort.locale.C } fails { std.os.Errno } {
-    let k = Desk.new()
+priv fn work(p: bsort.key.Plan, al: bsort.collate.Alphabet, d: [u8], rounds: Vec<Round>, pieces: Vec<Piece>, starts: Vec<u64>, q: bsort.queue.Queue) needs { std.os.Libc, bsort.locale.C } fails { std.os.Errno } {
+    let k = bsort.refine.Desk.new()
     while q.next_task() is .Some(i) {
         let buf = q.spare()
-        fill(p, d, rounds, pieces.view_of()[starts[i]..starts[i + 1]], mut k, mut buf)
+        fill(p, al, d, rounds, pieces.view_of()[starts[i]..starts[i + 1]], mut k, mut buf)
         if q.finish(i, move buf) { q.write_ready()? }
     }
 }
 
 /// Renders the sorted lines of a task's pieces.
-priv fn fill(p: bsort.key.Plan, d: [u8], rounds: Vec<Round>, pieces: [Piece], mut k: Desk, mut out: std.bytes.Bytes) needs { bsort.locale.C } {
+priv fn fill(p: bsort.key.Plan, al: bsort.collate.Alphabet, d: [u8], rounds: Vec<Round>, pieces: [Piece], mut k: bsort.refine.Desk, mut out: std.bytes.Bytes) needs { bsort.locale.C } {
     for piece in pieces {
-        settle(p, d, rounds[piece.round], piece, mut k)
+        settle(p, al, d, rounds[piece.round], piece, mut k)
         render(p, d, k.recs, mut out)
     }
 }
