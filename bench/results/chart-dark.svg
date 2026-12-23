@@ -7,80 +7,80 @@
 <text x="852" y="30" fill="#9c9c9c" font-size="13" text-anchor="end">Faster</text>
 <text x="8" y="67" fill="#efefef" font-size="14" font-weight="600">Whole lines</text>
 <text x="8" y="84" fill="#9c9c9c" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">sort · en_US</text>
-<path d="M312 56h248.7a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-248.7z" fill="#6b6b6b"/>
-<text x="570.7" y="66.5" fill="#9c9c9c" font-size="11.5" >4.34 s</text>
-<path d="M312 71h3.8a3.790709264802573 3.790709264802573 0 0 1 3.790709264802573 3.790709264802573v5.418581470394854a3.790709264802573 3.790709264802573 0 0 1 -3.790709264802573 3.790709264802573h-3.8z" fill="#338ced"/>
-<text x="325.6" y="81.5" fill="#9c9c9c" font-size="11.5" >0.13 s</text>
-<text x="852" y="76" fill="#efefef" font-size="16" font-weight="600" text-anchor="end">33.3×</text>
+<path d="M312 56h213.3a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-213.3z" fill="#6b6b6b"/>
+<text x="535.3" y="66.5" fill="#9c9c9c" font-size="11.5" >3.21 s</text>
+<path d="M312 71h3.4a3.4460041307505067 3.4460041307505067 0 0 1 3.4460041307505067 3.4460041307505067v6.107991738498987a3.4460041307505067 3.4460041307505067 0 0 1 -3.4460041307505067 3.4460041307505067h-3.4z" fill="#338ced"/>
+<text x="324.9" y="81.5" fill="#9c9c9c" font-size="11.5" >0.10 s</text>
+<text x="852" y="76" fill="#efefef" font-size="16" font-weight="600" text-anchor="end">31.5×</text>
 <text x="8" y="113" fill="#efefef" font-size="14" font-weight="600">Whole lines</text>
 <text x="8" y="130" fill="#9c9c9c" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">sort</text>
-<path d="M312 102h89.3a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-89.3z" fill="#6b6b6b"/>
-<text x="411.3" y="112.5" fill="#9c9c9c" font-size="11.5" >1.60 s</text>
-<path d="M312 117h2.8a2.8404267459279287 2.8404267459279287 0 0 1 2.8404267459279287 2.8404267459279287v7.319146508144143a2.8404267459279287 2.8404267459279287 0 0 1 -2.8404267459279287 2.8404267459279287h-2.8z" fill="#338ced"/>
-<text x="323.7" y="127.5" fill="#9c9c9c" font-size="11.5" >0.10 s</text>
-<text x="852" y="122" fill="#efefef" font-size="16" font-weight="600" text-anchor="end">16.4×</text>
+<path d="M312 102h86.4a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-86.4z" fill="#6b6b6b"/>
+<text x="408.4" y="112.5" fill="#9c9c9c" font-size="11.5" >1.33 s</text>
+<path d="M312 117h2.8a2.7720918482975856 2.7720918482975856 0 0 1 2.7720918482975856 2.7720918482975856v7.455816303404829a2.7720918482975856 2.7720918482975856 0 0 1 -2.7720918482975856 2.7720918482975856h-2.8z" fill="#338ced"/>
+<text x="323.5" y="127.5" fill="#9c9c9c" font-size="11.5" >0.08 s</text>
+<text x="852" y="122" fill="#efefef" font-size="16" font-weight="600" text-anchor="end">16.3×</text>
 <text x="8" y="159" fill="#efefef" font-size="14" font-weight="600">Words with many repeats</text>
 <text x="8" y="176" fill="#9c9c9c" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">sort · en_US</text>
-<path d="M312 148h397.3a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-397.3z" fill="#6b6b6b"/>
-<text x="719.3" y="158.5" fill="#9c9c9c" font-size="11.5" >6.88 s</text>
-<path d="M312 163h23.9a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-23.9z" fill="#338ced"/>
-<text x="345.9" y="173.5" fill="#9c9c9c" font-size="11.5" >0.48 s</text>
-<text x="852" y="168" fill="#efefef" font-size="16" font-weight="600" text-anchor="end">14.4×</text>
+<path d="M312 148h378.8a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-378.8z" fill="#6b6b6b"/>
+<text x="700.8" y="158.5" fill="#9c9c9c" font-size="11.5" >5.65 s</text>
+<path d="M312 163h21.4a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-21.4z" fill="#338ced"/>
+<text x="343.4" y="173.5" fill="#9c9c9c" font-size="11.5" >0.37 s</text>
+<text x="852" y="168" fill="#efefef" font-size="16" font-weight="600" text-anchor="end">15.1×</text>
 <text x="8" y="205" fill="#efefef" font-size="14" font-weight="600">Unique words</text>
 <text x="8" y="222" fill="#9c9c9c" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">sort -u · en_US</text>
-<path d="M312 194h390.9a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-390.9z" fill="#6b6b6b"/>
-<text x="712.9" y="204.5" fill="#9c9c9c" font-size="11.5" >6.77 s</text>
-<path d="M312 209h22.6a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-22.6z" fill="#338ced"/>
-<text x="344.6" y="219.5" fill="#9c9c9c" font-size="11.5" >0.46 s</text>
-<text x="852" y="214" fill="#efefef" font-size="16" font-weight="600" text-anchor="end">14.9×</text>
+<path d="M312 194h385.6a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-385.6z" fill="#6b6b6b"/>
+<text x="707.6" y="204.5" fill="#9c9c9c" font-size="11.5" >5.75 s</text>
+<path d="M312 209h20.1a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-20.1z" fill="#338ced"/>
+<text x="342.1" y="219.5" fill="#9c9c9c" font-size="11.5" >0.36 s</text>
+<text x="852" y="214" fill="#efefef" font-size="16" font-weight="600" text-anchor="end">16.1×</text>
 <text x="8" y="251" fill="#efefef" font-size="14" font-weight="600">Numbers</text>
 <text x="8" y="268" fill="#9c9c9c" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">sort -n · en_US</text>
-<path d="M312 240h193.7a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-193.7z" fill="#6b6b6b"/>
-<text x="515.7" y="250.5" fill="#9c9c9c" font-size="11.5" >3.39 s</text>
-<path d="M312 255h5.7a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-5.7z" fill="#338ced"/>
-<text x="327.7" y="265.5" fill="#9c9c9c" font-size="11.5" >0.17 s</text>
-<text x="852" y="260" fill="#efefef" font-size="16" font-weight="600" text-anchor="end">20.3×</text>
+<path d="M312 240h209.3a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-209.3z" fill="#6b6b6b"/>
+<text x="531.3" y="250.5" fill="#9c9c9c" font-size="11.5" >3.15 s</text>
+<path d="M312 255h4.6a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-4.6z" fill="#338ced"/>
+<text x="326.6" y="265.5" fill="#9c9c9c" font-size="11.5" >0.13 s</text>
+<text x="852" y="260" fill="#efefef" font-size="16" font-weight="600" text-anchor="end">24.7×</text>
 <text x="8" y="297" fill="#efefef" font-size="14" font-weight="600">File sizes</text>
 <text x="8" y="314" fill="#9c9c9c" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">sort -h</text>
-<path d="M312 286h96.6a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-96.6z" fill="#6b6b6b"/>
-<text x="418.6" y="296.5" fill="#9c9c9c" font-size="11.5" >1.73 s</text>
-<path d="M312 301h3.0a2.96219949620677 2.96219949620677 0 0 1 2.96219949620677 2.96219949620677v7.07560100758646a2.96219949620677 2.96219949620677 0 0 1 -2.96219949620677 2.96219949620677h-3.0z" fill="#338ced"/>
-<text x="323.9" y="311.5" fill="#9c9c9c" font-size="11.5" >0.10 s</text>
-<text x="852" y="306" fill="#efefef" font-size="16" font-weight="600" text-anchor="end">17.0×</text>
+<path d="M312 286h106.5a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-106.5z" fill="#6b6b6b"/>
+<text x="428.5" y="296.5" fill="#9c9c9c" font-size="11.5" >1.63 s</text>
+<path d="M312 301h2.8a2.7920829224848474 2.7920829224848474 0 0 1 2.7920829224848474 2.7920829224848474v7.415834155030305a2.7920829224848474 2.7920829224848474 0 0 1 -2.7920829224848474 2.7920829224848474h-2.8z" fill="#338ced"/>
+<text x="323.6" y="311.5" fill="#9c9c9c" font-size="11.5" >0.08 s</text>
+<text x="852" y="306" fill="#efefef" font-size="16" font-weight="600" text-anchor="end">19.8×</text>
 <text x="8" y="343" fill="#efefef" font-size="14" font-weight="600">Version numbers</text>
 <text x="8" y="360" fill="#9c9c9c" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">sort -V</text>
 <path d="M312 332h43.7a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-43.7z" fill="#6b6b6b"/>
-<text x="365.7" y="342.5" fill="#9c9c9c" font-size="11.5" >0.82 s</text>
+<text x="365.7" y="342.5" fill="#9c9c9c" font-size="11.5" >0.70 s</text>
 <path d="M312 347h1.5a1.5 1.5 0 0 1 1.5 1.5v10.0a1.5 1.5 0 0 1 -1.5 1.5h-1.5z" fill="#338ced"/>
-<text x="321.0" y="357.5" fill="#9c9c9c" font-size="11.5" >0.05 s</text>
-<text x="852" y="352" fill="#efefef" font-size="16" font-weight="600" text-anchor="end">16.2×</text>
+<text x="321.0" y="357.5" fill="#9c9c9c" font-size="11.5" >0.04 s</text>
+<text x="852" y="352" fill="#efefef" font-size="16" font-weight="600" text-anchor="end">18.0×</text>
 <text x="8" y="389" fill="#efefef" font-size="14" font-weight="600">Table by city, then amount</text>
 <text x="8" y="406" fill="#9c9c9c" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">sort -t $&#x27;\t&#x27; -k3,3 -k4,4nr · en_US</text>
-<path d="M312 378h235.2a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-235.2z" fill="#6b6b6b"/>
-<text x="557.2" y="388.5" fill="#9c9c9c" font-size="11.5" >4.10 s</text>
-<path d="M312 393h7.1a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-7.1z" fill="#338ced"/>
-<text x="329.1" y="403.5" fill="#9c9c9c" font-size="11.5" >0.19 s</text>
-<text x="852" y="398" fill="#efefef" font-size="16" font-weight="600" text-anchor="end">21.5×</text>
+<path d="M312 378h247.2a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-247.2z" fill="#6b6b6b"/>
+<text x="569.2" y="388.5" fill="#9c9c9c" font-size="11.5" >3.71 s</text>
+<path d="M312 393h6.2a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-6.2z" fill="#338ced"/>
+<text x="328.2" y="403.5" fill="#9c9c9c" font-size="11.5" >0.15 s</text>
+<text x="852" y="398" fill="#efefef" font-size="16" font-weight="600" text-anchor="end">24.6×</text>
 <text x="8" y="435" fill="#efefef" font-size="14" font-weight="600">Log by status, size, client</text>
 <text x="8" y="452" fill="#9c9c9c" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">sort -k7,7n -k8,8nr -k1,1 · en_US</text>
-<path d="M312 424h378.1a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-378.1z" fill="#6b6b6b"/>
-<text x="700.1" y="434.5" fill="#9c9c9c" font-size="11.5" >6.56 s</text>
-<path d="M312 439h12.2a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-12.2z" fill="#338ced"/>
-<text x="334.2" y="449.5" fill="#9c9c9c" font-size="11.5" >0.28 s</text>
-<text x="852" y="444" fill="#efefef" font-size="16" font-weight="600" text-anchor="end">23.6×</text>
+<path d="M312 424h374.2a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-374.2z" fill="#6b6b6b"/>
+<text x="696.2" y="434.5" fill="#9c9c9c" font-size="11.5" >5.58 s</text>
+<path d="M312 439h10.8a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-10.8z" fill="#338ced"/>
+<text x="332.8" y="449.5" fill="#9c9c9c" font-size="11.5" >0.22 s</text>
+<text x="852" y="444" fill="#efefef" font-size="16" font-weight="600" text-anchor="end">25.6×</text>
 <text x="8" y="481" fill="#efefef" font-size="14" font-weight="600">Count words, most frequent first</text>
 <text x="8" y="498" fill="#9c9c9c" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">sort | uniq -c | sort -rn · en_US</text>
 <path d="M312 470h412.0a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-412.0z" fill="#6b6b6b"/>
-<text x="734.0" y="480.5" fill="#9c9c9c" font-size="11.5" >7.14 s</text>
-<path d="M312 485h30.7a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-30.7z" fill="#338ced"/>
-<text x="352.7" y="495.5" fill="#9c9c9c" font-size="11.5" >0.60 s</text>
-<text x="852" y="490" fill="#efefef" font-size="16" font-weight="600" text-anchor="end">12.0×</text>
+<text x="734.0" y="480.5" fill="#9c9c9c" font-size="11.5" >6.14 s</text>
+<path d="M312 485h28.3a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-28.3z" fill="#338ced"/>
+<text x="350.3" y="495.5" fill="#9c9c9c" font-size="11.5" >0.48 s</text>
+<text x="852" y="490" fill="#efefef" font-size="16" font-weight="600" text-anchor="end">12.9×</text>
 <text x="8" y="527" fill="#efefef" font-size="14" font-weight="600">Whole lines, 100 MB of memory</text>
 <text x="8" y="544" fill="#9c9c9c" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">sort -S 100M</text>
-<path d="M312 516h81.5a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-81.5z" fill="#6b6b6b"/>
-<text x="403.5" y="526.5" fill="#9c9c9c" font-size="11.5" >1.47 s</text>
-<path d="M312 531h7.6a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-7.6z" fill="#338ced"/>
-<text x="329.6" y="541.5" fill="#9c9c9c" font-size="11.5" >0.20 s</text>
-<text x="852" y="536" fill="#efefef" font-size="16" font-weight="600" text-anchor="end">7.4×</text>
+<path d="M312 516h82.6a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-82.6z" fill="#6b6b6b"/>
+<text x="404.6" y="526.5" fill="#9c9c9c" font-size="11.5" >1.28 s</text>
+<path d="M312 531h6.7a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-6.7z" fill="#338ced"/>
+<text x="328.7" y="541.5" fill="#9c9c9c" font-size="11.5" >0.16 s</text>
+<text x="852" y="536" fill="#efefef" font-size="16" font-weight="600" text-anchor="end">8.1×</text>
 <line x1="311.5" x2="311.5" y1="48" y2="552" stroke="#2b3038"/>
 </svg>
