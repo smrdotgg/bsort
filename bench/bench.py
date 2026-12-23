@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Times bsort against GNU sort.
 
-usage: bench/bench.py BSORT [--gnu SORT] [--runs N] [--scale X] [--only TEXT]... [--json FILE]
+usage: bench/bench.py BSORT [--gnu SORT] [--rivals DIR] [--runs N] [--scale X] [--only TEXT]... [--json FILE]
 
 Runs alternate between the two programs, output goes to /dev/null, and inputs are in the page
 cache. Each case first checks that both print the same bytes. The figures are medians.
+
+--rivals adds the programs in a folder, such as rivals.sh makes. Only those that print the same as
+GNU sort are timed.
 """
-import argparse, hashlib, json, os, platform, random, re, statistics, subprocess, sys, time
+import argparse, hashlib, json, os, platform, random, re, statistics, subprocess, sys, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LETTERS = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"
@@ -99,21 +102,31 @@ def run(command, locale):
 
 
 def digest(command, locale):
+    """The hash of what it prints, or none if it fails."""
     h = hashlib.sha256()
-    with subprocess.Popen(command, env={**os.environ, "LC_ALL": locale}, stdout=subprocess.PIPE) as p:
+    with subprocess.Popen(command, env={**os.environ, "LC_ALL": locale}, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as p:
+        # A program that hangs shouldn't stop the rest.
+        timer = threading.Timer(120, p.kill)
+        timer.start()
         while block := p.stdout.read(1 << 20): h.update(block)
-    if p.returncode: sys.exit(f"{command} failed with {p.returncode}")
-    return h.hexdigest()
+        timer.cancel()
+    return None if p.returncode else h.hexdigest()
 
 
-def compare(tools, commands, locale, runs, check=True):
-    if check and len({digest(c, locale) for c in commands}) != 1: sys.exit(f"output differs: {commands}")
+def compare(tools, commands, locale, runs):
+    """Results of the first two tools, and by name those of others."""
+    want, *rest = [digest(c, locale) for c in commands]
+    if want is None or rest[0] != want: sys.exit(f"output differs: {commands[:2]}")
+    wrong = {t: "fails" if d is None else "differs" for t, d in zip(tools[1:], rest) if d != want}
+    commands = [c for t, c in zip(tools, commands) if t not in wrong]
+    tools = [t for t in tools if t not in wrong]
     taken = [[] for _ in tools]
     for i in range(runs):
         # Whoever goes first changes, in case one run affects the next.
         for j in sorted(range(len(tools)), reverse=i % 2): taken[j].append(run(commands[j], locale))
-    return [{"tool": t, "wall": statistics.median(x[0] for x in s), "fastest": min(x[0] for x in s), "slowest": max(x[0] for x in s),
+    done = [{"tool": t, "wall": statistics.median(x[0] for x in s), "fastest": min(x[0] for x in s), "slowest": max(x[0] for x in s),
              "cpu": statistics.median(x[1] for x in s), "memory": max(x[2] for x in s)} for t, s in zip(tools, taken)]
+    return done[0], done[1], {**{x["tool"]: x for x in done[2:]}, **wrong}
 
 
 def machine(gnu, bsort):
@@ -136,6 +149,7 @@ def main():
     a = argparse.ArgumentParser()
     a.add_argument("bsort")
     a.add_argument("--gnu", default="sort")
+    a.add_argument("--rivals")
     a.add_argument("--runs", type=int, default=5)
     a.add_argument("--scale", type=float, default=1.0)
     a.add_argument("--only", action="append", default=[])
@@ -148,29 +162,33 @@ def main():
     print(f"{'':44}{'GNU':>9}{'bsort':>9}{'faster':>9}{'CPU':>8}{'memory':>16}", flush=True)
 
     def report(name, shown, locale, got):
-        g, b = got
-        out["cases"].append({"name": name, "command": shown, "locale": locale, "gnu": g, "bsort": b})
+        g, b, others = got
+        out["cases"].append({"name": name, "command": shown, "locale": locale, "gnu": g, "bsort": b, "others": others})
         title = f"{name} ({locale})"
         print(f"{title:44}{g['wall']:8.2f}s{b['wall']:8.2f}s{g['wall'] / b['wall']:8.1f}x{g['cpu'] / b['cpu']:7.1f}x"
               f"{g['memory'] / 1e6:8.0f}{b['memory'] / 1e6:5.0f} MB", flush=True)
+        for t, x in others.items():
+            print(f"    {t:40}" + (x if isinstance(x, str) else f"{x['wall']:8.2f}s{'':9}{x['wall'] / b['wall']:8.1f}x{x['cpu'] / b['cpu']:7.1f}x{x['memory'] / 1e6:8.0f} MB"), flush=True)
 
+    others = {n: os.path.join(os.path.abspath(o.rivals), n) for n in sorted(os.listdir(o.rivals)) if n[0] != "."} if o.rivals else {}
+    names, programs = ["gnu", "bsort", *others], [o.gnu, exe, *others.values()]
     wanted = lambda text: not o.only or any(x in text for x in o.only)
     for name, data, options, locale in CASES:
         shown = " ".join(["sort"] + ["$'\\t'" if x == TAB else x for x in options] + [data])
         if not wanted(f"{name} {shown} {locale}"): continue
         path = make(data, o.scale)
-        report(name, shown, locale, compare(["gnu", "bsort"], [[t] + options + [path] for t in (o.gnu, exe)], locale, o.runs))
+        report(name, shown, locale, compare(names, [[t] + options + [path] for t in programs], locale, o.runs))
     if wanted("Count words, most frequent first pipeline"):
         path = make("words", o.scale)
         line = "{0} '{1}' | uniq -c | {0} -rn"
-        got = compare(["gnu", "bsort"], [["sh", "-c", line.format(t, path)] for t in (o.gnu, exe)], US, o.runs)
+        got = compare(names, [["sh", "-c", line.format(t, path)] for t in programs], US, o.runs)
         report("Count words, most frequent first", "sort words | uniq -c | sort -rn", US, got)
     if wanted("200 tiny files startup"):
         path = os.path.join(HERE, "data", "tiny")
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w") as f: f.write("pear\napple\nfig\n")
         line = "i=0; while [ $i -lt 200 ]; do {} '{}'; i=$((i+1)); done"
-        got = compare(["gnu", "bsort"], [["sh", "-c", line.format(t, path)] for t in (o.gnu, exe)], US, o.runs)
+        got = compare(names, [["sh", "-c", line.format(t, path)] for t in programs], US, o.runs)
         report("200 runs on three lines", "sort tiny", US, got)
     if o.json:
         with open(o.json, "w") as f: json.dump(out, f, indent=1)

@@ -14,6 +14,10 @@ on:
       scale:
         description: Size of the inputs, 1 being a few million lines
         default: "1"
+      rivals:
+        description: Time other programs that sort as well
+        type: boolean
+        default: false
   workflow_call:
 
 permissions:
@@ -30,7 +34,7 @@ jobs:
           - { name: linux-arm64, os: ubuntu-24.04-arm }
           - { name: macos-arm64, os: macos-15 }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: ${{ inputs.rivals && 180 || 45 }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -41,14 +45,17 @@ jobs:
         run: sudo locale-gen en_US.UTF-8
       - if: runner.os == 'macOS'
         run: brew list coreutils >/dev/null 2>&1 || brew install coreutils
+      - if: inputs.rivals
+        run: bench/rivals.sh rivals
       - shell: bash
         env:
+          RIVALS: ${{ inputs.rivals && 'rivals' || '' }}
           ONLY: ${{ inputs.only }}
           RUNS: ${{ inputs.runs || '5' }}
           SCALE: ${{ inputs.scale || '1' }}
         run: |
           gnu=$(command -v gsort || echo /usr/bin/sort)
-          python3 bench/bench.py ./bsort --gnu "$gnu" --runs "$RUNS" --scale "$SCALE" ${ONLY:+--only "$ONLY"} --json "bench-${{ matrix.name }}.json" | tee bench.txt
+          python3 bench/bench.py ./bsort --gnu "$gnu" --runs "$RUNS" --scale "$SCALE" ${ONLY:+--only "$ONLY"} ${RIVALS:+--rivals "$RIVALS"} --json "bench-${{ matrix.name }}.json" | tee bench.txt
           { echo "### ${{ matrix.name }}"; echo '```'; cat bench.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
