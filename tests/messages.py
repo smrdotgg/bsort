@@ -34,6 +34,11 @@ SHELL_CASES = [
     "POSIXLY_CORRECT=1 _POSIX2_VERSION=200112 sort +1 -2 f2", "POSIXLY_CORRECT=1 _POSIX2_VERSION=199209 sort f -o out3; cat out3", "POSIXLY_CORRECT=1 sort f -o out4", "POSIXLY_CORRECT=1 sort -c f -o",
     "seq 3000 | sort -S 10k --compress-program=gzip", "seq 3000 | sort -S 10k --compress-program=./late", "seq 3000 | sort -S 10k --compress-program=./badd", "seq 3000 | sort -S 10k --batch-size=2 --compress-program=./tr",
     "TMPDIR=/nope sort f", "TMPDIR= sort f", "sort -T /nope f", "chmod 0 locked; sort locked", "sort f | head -1", "yes | head -100000 | sort | head -1", "LC_ALL=nope sort f2", "LC_ALL=nope sort --debug f2",
+    "chmod 640 f; sort f -o f; ls -l f | cut -c1-10", "ln -s f to; sort -o to f2; ls -l to | cut -c1; cat f",
+] + [
+    # Lines of up to 3 MB.
+    "perl -e 'print chr(97 + $_ * 7 % 26) x (1 + $_ * 70001 % 3000000), chr 9, $_ % 9, chr 10 for 1..40' | sort " + options + " | cksum"
+    for options in ["", "-S 1M", "-k2,2n -k1,1", "-S 1M -k2,2n", "-S 1M -u -k2,2", "-r --parallel=1"]
 ]
 
 
