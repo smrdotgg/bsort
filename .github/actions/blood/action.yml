@@ -34,9 +34,14 @@ runs:
         cat > "$RUNNER_TEMP/blood/bin/clang" <<'EOF'
         #!/bin/sh
         for a in "$@"; do
-          case "$a" in -c|-S|-E|--version|-v|-fuse-ld=*|--ld-path=*|-print-*|--print-*) exec /usr/lib/llvm-18/bin/clang "$@" ;; esac
+          case "$a" in
+            -c|-S|-E|--version|-v|-print-*|--print-*) exec /usr/lib/llvm-18/bin/clang "$@" ;;
+            -fuse-ld=*|--ld-path=*) chosen=1 ;;
+          esac
         done
-        exec /usr/lib/llvm-18/bin/clang -fuse-ld=lld "$@"
+        [ -n "$chosen" ] || set -- -fuse-ld=lld "$@"
+        # Packed ones need glibc 2.36.
+        exec /usr/lib/llvm-18/bin/clang "$@" -Wl,-z,nopack-relative-relocs
         EOF
         chmod +x "$RUNNER_TEMP/blood/bin/clang"
         echo "BLOOD_CC=$RUNNER_TEMP/blood/bin/clang" >> "$GITHUB_ENV"

@@ -45,6 +45,7 @@ jobs:
         run: |
           newest=$(objdump -T bsort | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1); echo "$newest"
           [ "$(printf '%s\n' "$newest" GLIBC_2.34 | sort -V | tail -1)" = GLIBC_2.34 ]
+          docker run --rm -v "$PWD:/b" rockylinux:9 sh -c 'ldd --version | head -1; printf "b\na\n" | /b/bsort'
       - run: tar -czf "bsort-${{ matrix.name }}.tar.gz" bsort LICENSE
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
