@@ -1,9 +1,36 @@
 /// Where sorted lines go.
 namespace bsort.sink
 
-pub struct Sink { pub raw: i32 }
+@derive(Copy, Eq)
+priv enum To { File, Memory, Store }
+
+pub struct Sink {
+    to: To
+    raw: i32
+    pub memory: std.bytes.Bytes
+    pub store: bsort.store.Store
+}
+
+/// A file that is open for writing.
+pub fn Sink.file(raw: i32) -> Sink {
+    Sink { to: .File, raw, memory: std.bytes.Bytes.new(), store: bsort.store.Store.new([], 0, 0, false) }
+}
+
+/// The end of `memory`.
+pub fn Sink.memory(move memory: std.bytes.Bytes) -> Sink {
+    Sink { to: .Memory, raw: -1, memory, store: bsort.store.Store.new([], 0, 0, false) }
+}
+
+/// The run that `store` has begun.
+pub fn Sink.run(move store: bsort.store.Store) -> Sink {
+    Sink { to: .Store, raw: -1, memory: std.bytes.Bytes.new(), store }
+}
 
 /// Takes whole lines that belong after everything taken before.
 pub fn Sink.take(mut s: Sink, lines: [u8]) needs { std.os.Libc } fails { std.os.Errno } {
-    std.os.write_raw_all(s.raw, lines)?
+    match s.to {
+        .File => std.os.write_raw_all(s.raw, lines)?
+        .Memory => s.memory.push_bytes(lines)
+        .Store => s.store.take(lines)?
+    }
 }

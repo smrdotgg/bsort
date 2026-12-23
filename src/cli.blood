@@ -263,7 +263,7 @@ priv fn share_of(n: u64, percent: u64) -> u64 {
 
 /// `-S`: kibibytes, unless a suffix says otherwise.
 @overflow(wrap)
-priv fn memory_of(d: [u8]) -> Amount needs { bsort.memory.Conf } {
+priv fn memory_of(d: [u8]) -> Amount needs { bsort.posix.Calls } {
     let at: u64 = 0
     let n = match count_at(d, mut at) {
         .Some(x) => x
@@ -372,7 +372,7 @@ priv fn bytes_of(d: [u8]) -> std.bytes.Bytes {
 }
 
 /// Acts on one option. `long` is its long name if that is how it was written.
-priv fn Reading.apply(mut r: Reading, letter: u8, long: str, d: [u8]) needs { std.os.Libc, bsort.memory.Conf } fails { bsort.fault.Fault } {
+priv fn Reading.apply(mut r: Reading, letter: u8, long: str, d: [u8]) needs { std.os.Libc, bsort.posix.Calls } fails { bsort.fault.Fault } {
     let one: [u8; 1] = [letter]
     let shown = if long == "" { "-${bsort.fault.text_of(one)}" } else { "--$long" }
     match letter {
@@ -456,7 +456,7 @@ priv fn old_keys_allowed() -> bool needs { std.sys.Env } {
 }
 
 /// Reads the command line.
-pub fn read(program: std.bytes.Bytes, args: Vec<std.bytes.Bytes>, move locale: bsort.locale.Locale) -> Command needs { std.os.Libc, std.sys.Env, bsort.memory.Conf } fails { bsort.fault.Fault } {
+pub fn read(program: std.bytes.Bytes, args: Vec<std.bytes.Bytes>, move locale: bsort.locale.Locale) -> Command needs { std.os.Libc, std.sys.Env, bsort.posix.Calls } fails { bsort.fault.Fault } {
     let r = Reading {
         program: program.clone(), args: args.clone(), utf8: locale.utf8, flags: Flags {}, keys: [], key_flags: [],
         tab: bsort.key.NONE, delim: '\n', stable: false, unique: false, files: [], check: 0, merge: false,
@@ -552,6 +552,7 @@ priv fn is_number(d: [u8]) -> bool {
 /// The options as one word of letters, in the order GNU `sort` lists them.
 priv fn Flags.letters(f: Flags) -> str {
     let out = ""
+    if f.blank_start || f.blank_end { out = "${out}b" }
     if f.dictionary { out = "${out}d" }
     if f.fold { out = "${out}f" }
     if f.general { out = "${out}g" }
@@ -560,6 +561,7 @@ priv fn Flags.letters(f: Flags) -> str {
     if f.month { out = "${out}M" }
     if f.numeric { out = "${out}n" }
     if f.random { out = "${out}R" }
+    if f.reverse { out = "${out}r" }
     if f.version { out = "${out}V" }
     out
 }
@@ -600,7 +602,12 @@ priv fn Reading.finish(mut r: Reading, move locale: bsort.locale.Locale) -> Comm
         for given in [f.numeric, f.general, f.human, f.month, f.version || f.random || f.dictionary || f.printing] {
             if given { kinds += 1 }
         }
-        if kinds > 1 { return fail incompatible(f.letters()) }
+        if kinds > 1 {
+            f.blank_start = false
+            f.blank_end = false
+            f.reverse = false
+            return fail incompatible(f.letters())
+        }
         if f.random { random = true }
         f.onto(mut r.keys[i])
     }
@@ -610,7 +617,7 @@ priv fn Reading.finish(mut r: Reading, move locale: bsort.locale.Locale) -> Comm
             let c: [u8; 1] = [if r.check != 0 { r.check } else { 'o' }]
             return fail bsort.fault.Fault.new("options '-${bsort.fault.text_of(c)} --debug' are incompatible")
         }
-        warnings = bsort.debug.warnings(r.keys, whole_line, r.tab, r.stable || r.unique, Flags.onto_default(g), locale)
+        warnings = bsort.debug.warnings(r.keys, whole_line, r.tab, !r.stable && !r.unique, g.unused(r.key_flags), locale)
     }
     let salt: [u8; 16] = [0; 16]
     if random { r.read_salt(mut salt)? }
@@ -657,10 +664,26 @@ priv fn Reading.finish(mut r: Reading, move locale: bsort.locale.Locale) -> Comm
     }
 }
 
-priv fn Flags.onto_default(f: Flags) -> bsort.key.Key {
-    let k = bsort.key.Key {}
-    f.onto(mut k)
-    k
+/// The options that no key has.
+priv fn Flags.unused(f: Flags, keys: [Flags]) -> str {
+    let u = f
+    // `-d` leaves out everything `-i` does.
+    if u.dictionary { u.printing = false }
+    for k in keys {
+        u.blank_start = u.blank_start && !k.blank_start
+        u.blank_end = u.blank_end && !k.blank_end
+        u.dictionary = u.dictionary && !k.dictionary
+        u.printing = u.printing && (!k.printing || k.dictionary)
+        u.fold = u.fold && !k.fold
+        u.general = u.general && !k.general
+        u.human = u.human && !k.human
+        u.month = u.month && !k.month
+        u.numeric = u.numeric && !k.numeric
+        u.random = u.random && !k.random
+        u.reverse = u.reverse && !k.reverse
+        u.version = u.version && !k.version
+    }
+    u.letters()
 }
 
 /// `--files0-from`: file names that end in NUL.

@@ -76,16 +76,17 @@ pub fn extent(raw: i32) -> (u64, u64) needs { std.os.Libc } {
     (0, 0)
 }
 
-/// The bytes all inputs hold if they are regular files, or none if any isn't.
+/// The bytes all inputs hold if they are regular files, or none if any isn't. Looks without
+/// opening, which a named pipe would notice.
 pub fn Reader.size(r: Reader) -> Option<u64> needs { std.os.Libc } {
     let total: u64 = 0
     for f in r.files {
-        let raw = match try { open_file(f.view_of(), r.utf8)? } {
-            .Ok(x) => x
-            .Err(_) => return .None
+        let size = if std.bytes.eq(f.view_of(), "-") { extent(0).1 } else {
+            match try { std.os.stat_bytes(f.view_of())? } {
+                .Ok(s) => if std.sys.stat_mode(s) & S_IFMT == S_IFREG { std.num.max(std.sys.stat_size(s), 0).to_u64() } else { 0 }
+                .Err(_) => 0
+            }
         }
-        let (_, size) = extent(raw)
-        close_raw(raw)
         if size == 0 { return .None }
         // One more for a missing delimiter.
         total += size + 1

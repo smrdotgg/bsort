@@ -9,6 +9,7 @@ pub shareable extern service C {
     fn isprint(c: i32) -> i32 = "isprint";
     fn isalnum(c: i32) -> i32 = "isalnum";
     fn toupper(c: i32) -> i32 = "toupper";
+    fn wcwidth(c: u32) -> i32 = "wcwidth";
 }
 
 /// The C library's numbers for things, which glibc and macOS chose differently.
@@ -40,6 +41,8 @@ pub struct Locale {
     pub tables: Option<bsort.collate.Tables>
     pub collate_name: str
     pub utf8: bool
+    /// The environment asks for a locale that isn't there.
+    pub missing: bool
     pub classes: Classes
     pub punct: bsort.number.Punct
     /// Upper-case month abbreviations, January first.
@@ -69,6 +72,7 @@ pub fn Locale.c() -> Locale {
         tables: .None,
         collate_name: "C",
         utf8: false,
+        missing: false,
         classes: c,
         punct: bsort.number.Punct { point: '.', group: 256 },
         months,
@@ -95,12 +99,15 @@ priv fn is_bytewise(name: str) -> bool {
     name == "C" || name == "POSIX" || name == "C.UTF-8" || name == "C.utf8"
 }
 
-/// Adopts the environment's locale. `.None` if the C library doesn't have it, which leaves `C`.
-pub fn Locale.from_env() -> Option<Locale> needs { C, bsort.collate.Raw } {
+/// Adopts the environment's locale. If the C library doesn't have it, that leaves `C`.
+pub fn Locale.from_env() -> Locale needs { C, bsort.collate.Raw } {
     let n = codes()
     let known = C.setlocale(n.all, .Some(c"")).is_some()
     let loc = Locale.c()
-    if !known { return .None }
+    if !known {
+        loc.missing = true
+        return loc
+    }
     let ctype = text_of(C.setlocale(n.ctype, .None), "C")
     if ctype != "C" && ctype != "POSIX" {
         for i in 0..256 {
@@ -128,7 +135,7 @@ pub fn Locale.from_env() -> Option<Locale> needs { C, bsort.collate.Raw } {
         }
         loc.months[i] = move m
     }
-    .Some(loc)
+    loc
 }
 
 /// Appends the collation key of `text`, which holds no NUL but is followed by one.

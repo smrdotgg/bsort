@@ -289,3 +289,44 @@ pub fn encode(d: [u8], from: u64, to: u64, point: u64, mut out: std.bytes.Bytes)
         out.push_u64_be(mant)
     }
 }
+
+/// Where the number at `d[from..to]` ends, or `from` if there is none.
+pub fn end_of(d: [u8], from: u64, to: u64, point: u64) -> u64 {
+    let i = from
+    while i < to && is_space(d[i]) { i += 1 }
+    if i < to && (d[i] == '-' || d[i] == '+') { i += 1 }
+    if to - i >= 3 && std.bytes.eq_ignore_ascii_case(d, i, i + 3, "inf") {
+        return if to - i >= 8 && std.bytes.eq_ignore_ascii_case(d, i, i + 8, "infinity") { i + 8 } else { i + 3 }
+    }
+    if to - i >= 3 && std.bytes.eq_ignore_ascii_case(d, i, i + 3, "nan") {
+        let j = i + 3
+        if j < to && d[j] == '(' {
+            j += 1
+            while j < to && (is_digit(d[j]) || d[j] == '_' || ((d[j] | 0x20) >= 'a' && (d[j] | 0x20) <= 'z')) { j += 1 }
+            if j < to && d[j] == ')' { return j + 1 }
+        }
+        return i + 3
+    }
+    let base: u64 = if i + 1 < to && d[i] == '0' && (d[i + 1] | 0x20) == 'x' { 16 } else { 10 }
+    let zero = i + 1
+    if base == 16 { i += 2 }
+    let any = false
+    let fraction = false
+    while i < to {
+        if !fraction && d[i].to_u64() == point { fraction = true } else {
+            if hex_value(d[i]) >= base { break }
+            any = true
+        }
+        i += 1
+    }
+    if !any { return if base == 16 { zero } else { from } }
+    if i < to && (d[i] | 0x20) == (if base == 16 { 'p' } else { 'e' }) {
+        let j = i + 1
+        if j < to && (d[j] == '-' || d[j] == '+') { j += 1 }
+        if j < to && is_digit(d[j]) {
+            while j < to && is_digit(d[j]) { j += 1 }
+            return j
+        }
+    }
+    i
+}

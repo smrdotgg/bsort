@@ -59,7 +59,7 @@ pub fn sort(p: bsort.key.Plan, d: [u8], n: u64, lines: u64, workers: u64, move o
 }
 
 /// Where to cut the text into `w` shares of whole lines, about equal in bytes.
-priv fn share(d: [u8], n: u64, delim: u8, w: u64) -> Vec<u64> {
+pub fn share(d: [u8], n: u64, delim: u8, w: u64) -> Vec<u64> {
     let cuts: Vec<u64> = [0]
     for i in 1..w { cuts.push(std.num.min(std.bytes.find_byte(d, n / w * i, n, delim) + 1, n)) }
     cuts.push(n)

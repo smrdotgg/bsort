@@ -1,0 +1,101 @@
+/// Sorted runs that wait on disk until they are merged.
+namespace bsort.store
+
+/// The first line of every few hundred kilobytes, which is how a merge finds its way around.
+pub struct Slab { pub at: u64, pub size: u64, pub first: std.bytes.Bytes }
+
+/// Sorted lines, in one piece of a temporary file.
+pub struct Run {
+    pub raw: i32
+    pub from: u64
+    pub to: u64
+    pub slabs: Vec<Slab>
+    pub lines: u64
+}
+
+/// Temporary files, one per directory. They have no name, so nothing is left behind however the
+/// process ends.
+pub struct Store {
+    dirs: Vec<std.bytes.Bytes>
+    files: Vec<i32>
+    slab: u64
+    delim: u8
+    utf8: bool
+    pub runs: Vec<Run>
+    /// Some slab starts with a line too long to keep in memory.
+    pub long: bool
+}
+
+const LONG_LINE: u64 = 1 << 12
+
+pub fn Store.new(dirs: Vec<std.bytes.Bytes>, budget: u64, delim: u8, utf8: bool) -> Store {
+    let slab = std.num.min(std.num.max(budget / 1024, 1 << 12), 1 << 18)
+    Store { dirs: dirs.clone(), files: Vec.filled(dirs.len(), -1i32), slab, delim, utf8, runs: [], long: false }
+}
+
+/// A new file in `dir` that is already deleted.
+pub fn nameless(dir: [u8], utf8: bool) -> i32 needs { std.os.Libc, std.sys.Process } fails { bsort.fault.Fault } {
+    let pid = std.sys.Process.pid()
+    let n: u64 = 0
+    loop {
+        let path = std.bytes.Bytes.new()
+        path.push_bytes(dir)
+        path.push_str("/bsort-$pid-$n")
+        match try { std.os.open_bytes(path.view_of(), std.os.O_RDWR | std.os.O_CREAT | std.os.O_EXCL | std.os.O_CLOEXEC, 0o600)? } {
+            .Ok(fd) => {
+                std.os.unlink_bytes_quiet(path.view_of())
+                return std.os.into_raw(move fd)
+            }
+            .Err(e) => {
+                if e.code != std.os.EEXIST {
+                    return fail bsort.fault.Fault.new("cannot create temporary file in ${bsort.fault.quote_name(dir, utf8)}: ${e.message()}")
+                }
+                n += 1
+            }
+        }
+    }
+}
+
+/// Starts the next run. Directories take turns.
+pub fn Store.begin(mut s: Store) needs { std.os.Libc, std.sys.Process } fails { bsort.fault.Fault } {
+    let i = s.runs.len() % s.dirs.len()
+    if s.files[i] < 0 { s.files[i] = nameless(s.dirs[i].view_of(), s.utf8)? }
+    let raw = s.files[i]
+    let end: u64 = 0
+    for r in s.runs { if r.raw == raw { end = std.num.max(end, r.to) } }
+    s.runs.push(Run { raw, from: end, to: end, slabs: [], lines: 0 })
+}
+
+/// Adds sorted lines to the current run.
+pub fn Store.take(mut s: Store, lines: [u8]) needs { std.os.Libc } fails { std.os.Errno } {
+    let at = s.runs.len() - 1
+    let n = lines.len()
+    let from: u64 = 0
+    while from < n {
+        let to = std.num.min(from + s.slab, n)
+        if to < n { to = std.bytes.find_byte(lines, to - 1, n, s.delim) + 1 }
+        let end = std.bytes.find_byte(lines, from, n, s.delim)
+        if end - from > LONG_LINE { s.long = true }
+        let first = std.bytes.Bytes.new()
+        first.push_bytes(lines[from..std.num.min(end, from + LONG_LINE)])
+        s.runs[at].slabs.push(Slab { at: s.runs[at].to + from, size: to - from, first })
+        from = to
+    }
+    std.os.write_raw_all(s.runs[at].raw, lines)?
+    s.runs[at].to += n
+}
+
+/// Appends bytes `from..to` of a temporary file.
+pub fn load(raw: i32, from: u64, to: u64, mut into: std.bytes.Bytes) needs { std.os.Libc } fails { std.os.Errno } {
+    let at = from
+    while at < to {
+        let n = into.read_at(raw, at, to - at)?
+        if n == 0 { return fail std.os.Errno { code: std.os.EIO } }
+        at += n
+    }
+}
+
+pub fn Store.close(mut s: Store) needs { std.os.Libc } {
+    for f in s.files { bsort.input.close_raw(f) }
+    s.files.clear()
+}

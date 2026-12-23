@@ -89,6 +89,7 @@ def command(r, salt):
     if zero: args.append("-z")
     if r.random() < 0.1: args.append(r.choice(["-c", "-C"]))
     elif r.random() < 0.1: args.append("--debug")
+    elif r.random() < 0.15: args.append("-m")
     if r.random() < 0.05: args += ["+" + str(r.randrange(3)) + r.choice(["", ".1", "n", "b"]), "-" + str(r.randrange(1, 4)) + r.choice(["", ".1", "r"])]
     if any("R" in a for a in args): args += ["--random-source", salt]
     return args, sep, "\0" if zero else "\n"
@@ -125,6 +126,12 @@ def main():
             files.append(f"f{i}")
             with open(f"f{i}", "wb") as f: f.write(text(r, sep, delim))
         if "-c" in args or "-C" in args: files = files[:1]
+        if "-m" in args and r.random() < 0.8:
+            plain = [a for a in args if a != "-m"]
+            data = run(o.gnu, plain, data, env)[1]
+            for f in files:
+                done = run(o.gnu, plain + [f], b"", env)[1]
+                with open(f, "wb") as h: h.write(done)
         if files and r.random() < 0.2: files.insert(r.randrange(len(files) + 1), "-")
         seed += 1
         shown = " ".join(args)

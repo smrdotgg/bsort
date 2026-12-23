@@ -1,0 +1,319 @@
+/// Merging sorted runs: in parallel by ranges of keys, or line by line where that can't be done.
+namespace bsort.merge
+
+/// A key that splits all runs at the same place: before every line with that key, or after.
+priv struct Bound { key: std.bytes.Bytes, after: bool }
+
+/// Where a bound falls in a run.
+@derive(Copy)
+priv struct Place { slab: u64, offset: u64 }
+
+/// The parts of all runs between two bounds. If they are all of one key, they only need copying.
+@derive(Copy)
+priv struct Part { index: u64, same: bool }
+
+/// The order lines go out in.
+@inline
+priv fn order(p: bsort.key.Plan, a: [u8], b: [u8]) -> std.Ordering {
+    if p.backwards { std.bytes.cmp(b, a) } else { std.bytes.cmp(a, b) }
+}
+
+@inline
+priv fn Bound.is_past(b: Bound, p: bsort.key.Plan, key: [u8]) -> bool {
+    match order(p, key, b.key.view_of()) {
+        .Less => true
+        .Equal => b.after
+        .Greater => false
+    }
+}
+
+/// Merges the runs of `store` into `out`, staying near `budget` bytes of memory.
+pub fn merge_runs(p: bsort.key.Plan, store: bsort.store.Store, budget: u64, workers: u64, move out: bsort.sink.Sink) -> bsort.sink.Sink needs { std.tasks.Tasks, std.os.Libc, bsort.locale.C } fails { std.os.Errno } {
+    let bytes: u64 = 0
+    let lines: u64 = 0
+    let slabs: u64 = 0
+    for r in store.runs {
+        bytes += r.to - r.from
+        lines += r.lines
+        slabs += r.slabs.len()
+    }
+    if bytes == 0 { return out }
+    let average = std.num.max(bytes / std.num.max(lines, 1), 1)
+    // Each worker holds a part's text, records and output, and finished output waits its turn.
+    let target = std.num.max(budget / workers / (4 + bsort.input.PER_LINE / average + 1), 1 << 14)
+    if store.long || store.runs.len() == 1 {
+        let streams: Vec<Stream> = []
+        let room = budget / store.runs.len() / 2
+        for r in store.runs { streams.push(Stream.of_run(r, room)) }
+        return merge_streams(p, mut streams, move out)?
+    }
+    let s = bsort.key.Scratch.new()
+    let keys: Vec<Vec<std.bytes.Bytes>> = []
+    let marks: Vec<(u64, u64)> = Vec.with_capacity(slabs)
+    for i in 0..store.runs.len() {
+        let mine: Vec<std.bytes.Bytes> = []
+        for j in 0..store.runs[i].slabs.len() {
+            let key = std.bytes.Bytes.new()
+            bsort.key.encode_all(p, store.runs[i].slabs[j].first.view_of(), mut s, mut key)
+            mine.push(key)
+            marks.push((i, j))
+        }
+        keys.push(mine)
+    }
+    marks.sort_by { a, b => order(p, keys[a.0][a.1].view_of(), keys[b.0][b.1].view_of()) }
+    let bounds: Vec<Bound> = []
+    let held: u64 = 0
+    for m in marks {
+        let key = keys[m.0][m.1].view_of()
+        if held >= target {
+            let n = bounds.len()
+            if n == 0 || !std.bytes.eq(bounds[n - 1].key.view_of(), key) {
+                bounds.push(Bound { key: keys[m.0][m.1].clone(), after: false })
+                held = 0
+            } else if !bounds[n - 1].after {
+                // This key alone fills a part, so lines past it start the next one.
+                bounds.push(Bound { key: keys[m.0][m.1].clone(), after: true })
+                held = 0
+            }
+        }
+        held += store.runs[m.0].slabs[m.1].size
+    }
+    let parts: Vec<Part> = []
+    for i in 0..bounds.len() + 1 {
+        parts.push(Part { index: i, same: i > 0 && i < bounds.len() && bounds[i].after })
+    }
+    // Where every bound falls in every run, bound by bound.
+    let ids: Vec<u64> = Vec.from_fn(bounds.len()) { i => i }
+    let found = std.tasks.par_map_dynamic(ids, 1) { i => try { places(p, store, keys, bounds[i])? } }
+    let cuts: Vec<Vec<Place>> = []
+    cuts.push(Vec.filled(store.runs.len(), Place { slab: 0, offset: 0 }))
+    for f in found { cuts.push(f.clone()?) }
+    let ends: Vec<Place> = []
+    for r in store.runs { ends.push(Place { slab: r.slabs.len(), offset: 0 }) }
+    cuts.push(ends)
+    let q = bsort.queue.Queue.new(parts.len(), workers, move out)
+    let results = std.tasks.run_workers(workers) { _ => try { work(p, store, parts, cuts, average, q)? } }
+    let done = q.into_sink()
+    for r in results { r? }
+    done
+}
+
+/// Finds a bound in every run.
+priv fn places(p: bsort.key.Plan, store: bsort.store.Store, keys: Vec<Vec<std.bytes.Bytes>>, b: Bound) -> Vec<Place> needs { std.os.Libc, bsort.locale.C } fails { std.os.Errno } {
+    let out: Vec<Place> = []
+    let s = bsort.key.Scratch.new()
+    let text = std.bytes.Bytes.new()
+    let key = std.bytes.Bytes.new()
+    for i in 0..store.runs.len() {
+        // The last slab that starts before the bound holds it, or ends at it.
+        let lo: u64 = 0
+        let hi = keys[i].len()
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if b.is_past(p, keys[i][mid].view_of()) { lo = mid + 1 } else { hi = mid }
+        }
+        if lo == 0 {
+            out.push(Place { slab: 0, offset: 0 })
+            continue
+        }
+        let slab = store.runs[i].slabs[lo - 1]
+        text.clear()
+        bsort.store.load(store.runs[i].raw, slab.at, slab.at + slab.size, mut text)?
+        let d = text.view_of()
+        let from: u64 = 0
+        let to = d.len()
+        // Lines before `from` are before the bound, and lines at or past `to` aren't.
+        while from < to {
+            let mid = (from + to) / 2
+            let start = match std.bytes.rfind_byte(d[from..mid], p.delim) {
+                .Some(x) => from + x + 1
+                .None => from
+            }
+            let end = std.bytes.find_byte(d, mid, d.len(), p.delim)
+            bsort.key.encode_all(p, d[start..end], mut s, mut key)
+            if b.is_past(p, key.view_of()) { from = end + 1 } else { to = start }
+        }
+        out.push(if from == d.len() { Place { slab: lo, offset: 0 } } else { Place { slab: lo - 1, offset: from } })
+    }
+    out
+}
+
+/// Byte offset of a place in a run's file.
+priv fn offset_of(r: bsort.store.Run, at: Place) -> u64 {
+    if at.slab == r.slabs.len() { r.to } else { r.slabs[at.slab].at + at.offset }
+}
+
+priv fn work(p: bsort.key.Plan, store: bsort.store.Store, parts: Vec<Part>, cuts: Vec<Vec<Place>>, average: u64, q: bsort.queue.Queue) needs { std.tasks.Tasks, std.os.Libc, bsort.locale.C } fails { std.os.Errno } {
+    let text = std.bytes.Bytes.new()
+    while q.next_task() is .Some(i) {
+        errdefer q.give_up()
+        text.clear()
+        for r in 0..store.runs.len() {
+            let from = offset_of(store.runs[r], cuts[i][r])
+            let to = offset_of(store.runs[r], cuts[i + 1][r])
+            bsort.store.load(store.runs[r].raw, from, to, mut text)?
+        }
+        let n = text.len()
+        let buf = q.spare()
+        if parts[i].same {
+            // Runs are in input order, and so are equal lines within them.
+            let end = if p.unique && n > 0 { std.bytes.find_byte(text.view_of(), 0, n, p.delim) + 1 } else { n }
+            buf.push_bytes(text.view_of()[0..end])
+        } else {
+            text.resize(n + bsort.record.PAD, 0)
+            let sorted = bsort.engine.sort(p, text.view_of(), n, n / average, 1, bsort.sink.Sink.memory(move buf))?
+            buf = sorted.memory
+        }
+        if q.finish(i, move buf) { q.write_ready()? }
+    }
+}
+
+/// Sorted lines read a buffer at a time.
+pub struct Stream {
+    raw: i32
+    /// What is left of a run in a temporary file. A stream of its own just reads on.
+    at: u64
+    end: u64
+    is_run: bool
+    room: u64
+    buf: std.bytes.Bytes
+    used: u64
+    /// The current line is `buf[from..to]`, with its delimiter at `to`.
+    from: u64
+    to: u64
+    dry: bool
+    live: bool
+    key: std.bytes.Bytes
+    head: u64
+}
+
+priv fn Stream.new(raw: i32, at: u64, end: u64, is_run: bool, room: u64) -> Stream {
+    let n = std.num.min(std.num.max(room, 1 << 12), 1 << 20)
+    Stream {
+        raw, at, end, is_run, room: n, buf: std.bytes.Bytes.zeroed(n + bsort.record.PAD),
+        used: 0, from: 0, to: 0, dry: false, live: true, key: std.bytes.Bytes.new(), head: 0,
+    }
+}
+
+pub fn Stream.of_run(r: bsort.store.Run, room: u64) -> Stream { Stream.new(r.raw, r.from, r.to, true, room) }
+
+pub fn Stream.of_file(raw: i32, room: u64) -> Stream { Stream.new(raw, 0, 0, false, room) }
+
+/// Reads more after what is there. False at the end.
+priv fn Stream.refill(mut s: Stream) -> bool needs { std.os.Libc } fails { std.os.Errno } {
+    let space = s.buf.len() - bsort.record.PAD - s.used
+    let n = if s.is_run {
+        let want = std.num.min(space, s.end - s.at)
+        bsort.input.read_at(s.raw, s.at, mut s.buf.slice_mut(s.used, s.used + want))?
+    } else { bsort.input.read_some(s.raw, mut s.buf.slice_mut(s.used, s.used + space))? }
+    s.at += n
+    s.used += n
+    n > 0
+}
+
+/// Moves to the next line. `live` tells whether there is one.
+priv fn Stream.advance(mut s: Stream, p: bsort.key.Plan, mut k: bsort.key.Scratch) needs { std.os.Libc, bsort.locale.C } fails { std.os.Errno } {
+    s.from = if s.used == 0 { 0 } else { s.to + 1 }
+    let seen = s.from
+    loop {
+        s.to = std.bytes.find_byte(s.buf.view_of(), seen, s.used, p.delim)
+        if s.to < s.used { break }
+        if s.dry {
+            if s.from >= s.used {
+                s.live = false
+                return
+            }
+            s.buf.set(s.used, p.delim)
+            s.to = s.used
+            s.used += 1
+            break
+        }
+        // Keep the start of the line and read on.
+        s.buf.copy_within(0, s.from, s.used - s.from)
+        s.used -= s.from
+        s.from = 0
+        seen = s.used
+        if s.used == s.buf.len() - bsort.record.PAD { s.buf.resize(s.buf.len() + s.room, 0) }
+        if !s.refill()? { s.dry = true }
+    }
+    if p.is_plain() { s.head = bsort.record.chunk(s.buf.view_of(), s.from, s.to) } else {
+        bsort.key.encode_all(p, s.buf.view_range(s.from, s.to), mut k, mut s.key)
+        let n = s.key.len()
+        s.key.resize(n + 8, 0)
+        s.head = bsort.record.chunk(s.key.view_of(), 0, n)
+        s.key.truncate(n)
+    }
+}
+
+/// Whether stream `i`'s line goes out before stream `j`'s. Ties go to the earlier stream.
+priv fn is_first(p: bsort.key.Plan, streams: Vec<Stream>, i: u64, j: u64) -> bool {
+    let a = streams[i]
+    let b = streams[j]
+    if !a.live || !b.live { return a.live || (!b.live && i < j) }
+    if a.head != b.head { return (a.head < b.head) != p.backwards }
+    let c = if p.is_plain() {
+        order(p, a.buf.view_range(a.from, a.to), b.buf.view_range(b.from, b.to))
+    } else { order(p, a.key.view_of(), b.key.view_of()) }
+    c == .Less || (c == .Equal && i < j)
+}
+
+/// Merges streams that are each in order.
+pub fn merge_streams(p: bsort.key.Plan, mut streams: Vec<Stream>, move out: bsort.sink.Sink) -> bsort.sink.Sink needs { std.os.Libc, bsort.locale.C } fails { std.os.Errno } {
+    let n = streams.len()
+    let k = bsort.key.Scratch.new()
+    for i in 0..n { streams[i].advance(p, mut k)? }
+    // A tournament: each node keeps the loser of its match, and the winner moves up.
+    let losers: Vec<u64> = Vec.filled(n, n)
+    let winner: u64 = 0
+    for i in 0..n {
+        let w = i
+        let at = (i + n) / 2
+        while at > 0 {
+            if losers[at] == n {
+                losers[at] = w
+                w = n
+                break
+            }
+            if is_first(p, streams, losers[at], w) {
+                let l = losers[at]
+                losers[at] = w
+                w = l
+            }
+            at /= 2
+        }
+        if w < n { winner = w }
+    }
+    let buf = std.bytes.Bytes.new()
+    let last = std.bytes.Bytes.new()
+    let any = false
+    while streams[winner].live {
+        let s = streams[winner]
+        let key: [u8] = if p.is_plain() { s.buf.view_range(s.from, s.to) } else { s.key.view_of() }
+        if !p.unique || !any || !std.bytes.eq(last.view_of(), key) {
+            buf.push_bytes(s.buf.view_range(s.from, s.to + 1))
+            if p.unique {
+                last.clear()
+                last.push_bytes(key)
+                any = true
+            }
+            if buf.len() >= FLUSH {
+                out.take(buf.view_of())?
+                buf.clear()
+            }
+        }
+        streams[winner].advance(p, mut k)?
+        let at = (winner + n) / 2
+        while at > 0 {
+            if is_first(p, streams, losers[at], winner) {
+                let l = losers[at]
+                losers[at] = winner
+                winner = l
+            }
+            at /= 2
+        }
+    }
+    out.take(buf.view_of())?
+    out
+}
+
+const FLUSH: u64 = 1 << 17

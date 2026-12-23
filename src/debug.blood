@@ -1,4 +1,163 @@
 /// `--debug`: what the options really do, and which part of each line they compare.
 namespace bsort.debug
 
-pub fn warnings(keys: [bsort.key.Key], whole_line: bool, tab: u64, no_last_resort: bool, globals: bsort.key.Key, locale: bsort.locale.Locale) -> Vec<str> { [] }
+/// What `--debug` prints before anything else. `whole_line` says the only key is the global
+/// options, `tail` that ties compare whole lines, and `unused` has the global options no key took.
+pub fn warnings(keys: [bsort.key.Key], whole_line: bool, tab: u64, tail: bool, unused: str, locale: bsort.locale.Locale) -> Vec<str> {
+    let out: Vec<str> = []
+    if locale.missing { out.push("failed to set locale") }
+    out.push(if locale.hard {
+        "text ordering performed using ${bsort.fault.quote(locale.collate_name, locale.utf8)} sorting rules"
+    } else { "text ordering performed using simple byte comparison" })
+    let decimal = false
+    let general = false
+    let decimal_spans = false
+    let general_spans = false
+    for i in 0..keys.len() {
+        let k = keys[i]
+        let numeric = k.kind == .Numeric || k.kind == .Human || k.kind == .General
+        if numeric { if k.kind == .General { general = true } else { decimal = true } }
+        if k.obsolete {
+            let old = "+${k.from_field}"
+            let new = "-k ${k.from_field + 1}"
+            if k.to_field != bsort.key.NONE {
+                old = "$old -${k.to_field + 1}"
+                new = "$new,${k.to_field + 1}"
+            }
+            out.push("obsolescent key ${bsort.fault.quote(old, locale.utf8)} used; consider ${bsort.fault.quote(new, locale.utf8)} instead")
+        }
+        let from_start = k.from_field == 0 && k.from_char == 0
+        let empty = !from_start && k.to_field < k.from_field
+        if empty { out.push("key ${i + 1} has zero width and will be ignored") }
+        // `-k1.x,1.y` counts from the start of the line, where blanks don't surprise anyone.
+        let by_column = k.to_field == 0 && k.to_char != 0
+        let skips = numeric || k.kind == .Month
+        let blanks_count = (!k.from_blanks && !skips) || (!k.from_blanks && k.from_char != 0) || (!k.to_blanks && k.to_char != 0)
+        if !empty && !whole_line && tab == bsort.key.NONE && !by_column && blanks_count {
+            out.push("leading blanks are significant in key ${i + 1}; consider also specifying 'b'")
+        }
+        if numeric && !whole_line && (k.to_field == bsort.key.NONE || k.from_field < k.to_field) {
+            out.push("key ${i + 1} is numeric and spans multiple fields")
+            if k.kind == .General { general_spans = true } else { decimal_spans = true }
+        }
+    }
+    let point = locale.punct.point
+    let group = locale.punct.group
+    let told = false
+    if decimal_spans && separates(tab, group, group, locale) {
+        out.push("field separator ${shown(group, locale)} is treated as a group separator in numbers")
+        told = true
+    }
+    if decimal_spans || general_spans {
+        if separates(tab, point, group, locale) {
+            out.push("field separator ${shown(point, locale)} is treated as a decimal point in numbers")
+            told = true
+        } else if tab == '-' {
+            out.push("field separator ${shown(tab, locale)} is treated as a minus sign in numbers")
+        } else if general_spans && tab == '+' {
+            out.push("field separator ${shown(tab, locale)} is treated as a plus sign in numbers")
+        }
+    }
+    if (decimal || general) && !told {
+        out.push("note numbers use ${shown(point, locale)} as a decimal point in this locale")
+    }
+    // With a last resort, reversing still does something.
+    let reverses = unused.contains("r")
+    let letters = if tail { unused.replace("r", "") } else { unused }
+    if letters != "" && (letters != "r" || !keys.is_empty()) {
+        out.push(if letters.len() == 1 { "option '-$letters' is ignored" } else { "options '-$letters' are ignored" })
+    }
+    if reverses && tail && !keys.is_empty() { out.push("option '-r' only applies to last-resort comparison") }
+    out
+}
+
+priv fn shown(c: u64, locale: bsort.locale.Locale) -> str {
+    let one: [u8; 1] = [(c & 0xFF).to_u8()]
+    bsort.fault.quote(one, locale.utf8)
+}
+
+/// Whether the punctuation `c` can also end a field.
+priv fn separates(tab: u64, c: u64, group: u64, locale: bsort.locale.Locale) -> bool {
+    if c > 255 { return false }
+    if tab == bsort.key.NONE { group <= 255 && locale.classes.blank[c] } else { tab == c }
+}
+
+/// Columns that text takes on a terminal, counting a tab as one.
+priv fn columns(d: [u8], utf8: bool) -> u64 needs { bsort.locale.C } {
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < d.len() {
+        let c = d[i]
+        if c < 0x80 || !utf8 {
+            if c == '\t' || (c >= ' ' && c != 0x7F) { n += 1 }
+            i += 1
+            continue
+        }
+        match try { std.bytes.decode_utf8_at(d, i)? } {
+            .Ok(x) => {
+                let w = bsort.locale.C.wcwidth(scalar(d, i, x.len))
+                if w > 0 { n += w.to_u64() } else if w < 0 && !(c == 0xC2 && d[i + 1] < 0xA0) { n += 1 }
+                i += x.len
+            }
+            .Err(_) => {
+                n += 1
+                i += 1
+            }
+        }
+    }
+    n
+}
+
+/// The code point of the valid UTF-8 sequence `d[at..at + n]`.
+priv fn scalar(d: [u8], at: u64, n: u64) -> u32 {
+    let c = (d[at] & (0x7F >> n.to_u8())).to_u32()
+    for i in 1..n { c = (c << 6) | (d[at + i] & 0x3F).to_u32() }
+    c
+}
+
+/// Appends a line with tabs made visible, and under it a mark for each key.
+pub fn push_line(p: bsort.key.Plan, d: [u8], mut out: std.bytes.Bytes) needs { bsort.locale.C } {
+    for c in d { out.push_byte(if c == '\t' { '>' } else { c }) }
+    out.push_byte('\n')
+    for k in p.keys {
+        let (from, to) = compared(p, k, d)
+        push_mark(columns(d[0..from], p.locale.utf8), if to > from { columns(d[from..to], p.locale.utf8) } else { 0 }, mut out)
+    }
+    if p.last_resort || p.keys.is_empty() { push_mark(0, columns(d, p.locale.utf8), mut out) }
+}
+
+priv fn push_mark(at: u64, width: u64, mut out: std.bytes.Bytes) {
+    for _ in 0..at { out.push_byte(' ') }
+    if width == 0 { out.push_str("^ no match for key") }
+    for _ in 0..width { out.push_byte('_') }
+    out.push_byte('\n')
+}
+
+/// The part of the line that decides how the key compares.
+priv fn compared(p: bsort.key.Plan, k: bsort.key.Key, d: [u8]) -> (u64, u64) {
+    let n = d.len()
+    let from = bsort.key.key_start(p, k, d, 0, n)
+    let to = bsort.key.key_end(p, k, d, 0, n)
+    if to < from {
+        // Nothing to compare. GNU still marks the first non-blank for keys that skip blanks.
+        let at = if k.kind == .Text || k.kind == .Version || k.kind == .Random { from } else { bsort.key.skip_blanks(p, d, from, n) }
+        return (at, at)
+    }
+    match k.kind {
+        .Text | .Version | .Random => (from, to)
+        .Month => {
+            let at = bsort.key.skip_blanks(p, d, from, to)
+            (at, bsort.key.month_of(p, d, from, to).1)
+        }
+        .General => {
+            let at = bsort.key.skip_blanks(p, d, from, to)
+            (at, bsort.float.end_of(d, at, to, p.locale.punct.point))
+        }
+        .Numeric | .Human => {
+            let at = bsort.key.skip_blanks(p, d, from, to)
+            let r = bsort.number.raw(d, if at < to && d[at] == '-' { at + 1 } else { at }, to, p.locale.punct)
+            let unit = k.kind == .Human && r.end < to && bsort.number.unit_rank(d[r.end]) > 0
+            (at, if !r.any_digit { at } else if unit { r.end + 1 } else { r.end })
+        }
+    }
+}

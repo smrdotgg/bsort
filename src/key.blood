@@ -158,8 +158,9 @@ priv fn push_closed(text: [u8], mut out: std.bytes.Bytes) {
     out.push_byte(0)
 }
 
-/// 1 to 12, or 0 for text that isn't a month.
-pub fn month_of(p: Plan, d: [u8], from: u64, to: u64) -> u8 {
+/// The month `d[from..to]` starts with and where its name ends: 1 to 12, or 0 and the first
+/// non-blank.
+pub fn month_of(p: Plan, d: [u8], from: u64, to: u64) -> (u8, u64) {
     let at = skip_blanks(p, d, from, to)
     for i in 0..12 {
         let name = p.locale.months[i]
@@ -169,9 +170,9 @@ pub fn month_of(p: Plan, d: [u8], from: u64, to: u64) -> u8 {
         for j in 0..n {
             if p.locale.classes.upper[d[at + j].to_u64()] != name[j] { same = false }
         }
-        if same { return i.to_u8() + 1 }
+        if same { return (i.to_u8() + 1, at + n) }
     }
-    0
+    (0, at)
 }
 
 /// The text of a key after `-d`, `-i` and `-f`, into `out`.
@@ -223,7 +224,7 @@ priv fn push_key(p: Plan, k: Key, d: [u8], from: u64, to: u64, closed: bool, mut
                 bsort.number.encode(d, at, end, p.locale.punct, mut out)
             }
             .General => bsort.float.encode(d, start, end, p.locale.punct.point, mut out)
-            _ => out.push_byte(month_of(p, d, start, end))
+            _ => out.push_byte(month_of(p, d, start, end).0)
         }
         return
     }
@@ -257,6 +258,13 @@ priv fn push_words(p: Plan, kind: Kind, text: [u8], closed: bool, mut s: Scratch
         }
         _ => push_text(p, text, closed, mut s, mut out)
     }
+}
+
+/// The whole normal key of a line, in `out`.
+pub fn encode_all(p: Plan, line: [u8], mut s: Scratch, mut out: std.bytes.Bytes) needs { bsort.locale.C } {
+    out.clear()
+    if !p.is_plain() { encode(p, line, 0, line.len(), mut s, mut out) }
+    if p.is_plain() || p.has_tail() { out.push_bytes(line) }
 }
 
 /// Appends the normal key of the line `d[from..to]`, less the line itself where [[Plan.has_tail]].
