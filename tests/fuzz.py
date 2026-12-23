@@ -100,6 +100,13 @@ def run(exe, args, data, env):
     return p.returncode, p.stdout, p.stderr
 
 
+def tame_macos(d):
+    """GNU sort on macOS can't compare text that isn't valid, and compares characters its locales
+    don't know in circles when they come after a tab. See src/locale.blood."""
+    s = d.decode("utf-8", "ignore")
+    return (re.sub("[日本\u2019\u0001-\u0008\u000e-\u001f\u007f]", "", s) if "\t" in s else s).encode()
+
+
 def main():
     a = argparse.ArgumentParser()
     a.add_argument("bsort")
@@ -125,8 +132,7 @@ def main():
         args, sep, delim = command(r, "salt")
         env = {"LC_ALL": r.choice(LOCALES), "PATH": os.environ["PATH"]}
         data = text(r, sep, delim)
-        # On macOS, GNU sort can't compare text that isn't valid.
-        tame = lambda d: d.decode("utf-8", "ignore").encode() if sys.platform == "darwin" and "US" in env["LC_ALL"] else d
+        tame = tame_macos if sys.platform == "darwin" and "US" in env["LC_ALL"] else lambda d: d
         data = tame(data)
         files = []
         for i in range(r.choice([0, 0, 0, 1, 2, 3])):

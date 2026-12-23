@@ -81,6 +81,7 @@ jobs:
             python3 ${{ matrix.part.script || 'tests/fuzz.py' }} ./bsort --gnu "$gnu" --seconds 60 --seed "$((GITHUB_RUN_ID % 1000000 * 10 + i))0000" ${{ matrix.part.args }} > "part$i.txt" 2>&1 & jobs+=($!)
           done
           (cd "$RUNNER_TEMP" && python3 "$GITHUB_WORKSPACE/tests/floats.py" "$GITHUB_WORKSPACE/bsort" --gnu "$gnu" --seconds 30) > part5.txt 2>&1 & jobs+=($!)
+          if [ "${{ runner.os }}" = Linux ]; then python3 tests/collate.py ./bsort --seconds 30 --seed "$((GITHUB_RUN_ID % 1000000))000" > part6.txt 2>&1 & jobs+=($!); fi
           code=0; for j in "${jobs[@]}"; do wait "$j" || code=1; done
           cat part?.txt; exit $code
 

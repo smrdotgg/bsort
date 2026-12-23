@@ -53,7 +53,7 @@ pub fn Alphabet.of_macos(l: bsort.locale.Locale, d: [u8], delim: u8, sample: Vec
     }
     known.sort_u64()
     a.known = known
-    for c in 1..128u64 { a.bytes[c] = if first[c] == 0 { 0 } else { code_in(a.known, first[c]) } }
+    for c in 1..128u64 { a.bytes[c] = if first[c] == 0 { 0 } else if first[c] == least(a.width) { CLOSER } else { code_in(a.known, first[c]) } }
     a.on = true
     a
 }
@@ -68,6 +68,14 @@ priv fn level_one(text: [u8], mut copy: std.bytes.Bytes, mut key: std.bytes.Byte
     key.clear()
     bsort.locale.push_segment(copy.view_of(), n, mut key)
     std.bytes.find_byte(key.view_of(), 0, key.len(), DOT)
+}
+
+/// The least weight there is. It counts as nothing at the end of a text. See
+/// [[bsort.locale.Locale.push_order]].
+priv fn least(width: u64) -> u64 {
+    let x: u64 = 0
+    for i in 0..width { x |= (if i + 1 == width { 0x31 } else { 0x30 }) << (56 - 8 * i) }
+    x
 }
 
 /// `n` bytes of a key in eight, big end first.
@@ -108,19 +116,30 @@ priv fn push_macos(a: Alphabet, d: [u8], from: u64, to: u64, skip: u64, most: u6
     let left = skip
     let room = most
     if std.bytes.is_ascii(d[from..end]) {
+        // The least weight is the first one that has a code, and waits for a greater one.
+        let waiting: u64 = 0
         for c in d[from..end] {
             let code = a.bytes[c.to_u64()]
             if code == 0 { continue }
-            if left > 0 { left -= 1 } else if room > 0 {
-                out.push(code)
-                room -= 1
-            } else { return }
+            if code == CLOSER {
+                waiting += 1
+                continue
+            }
+            while waiting > 0 || code != 0 {
+                let x = if waiting > 0 { FIRST_CODE } else { code }
+                if waiting > 0 { waiting -= 1 } else { code = 0 }
+                if left > 0 { left -= 1 } else if room > 0 {
+                    out.push(x)
+                    room -= 1
+                } else { return }
+            }
         }
         return
     }
     let copy = std.bytes.Bytes.new()
     let key = std.bytes.Bytes.new()
-    let n = level_one(d[from..end], mut copy, mut key)
+    let all = level_one(d[from..end], mut copy, mut key)
+    let n = bsort.locale.trimmed(key.view_of(), 0, all, a.width)
     let at: u64 = 0
     while at + a.width <= n && room > 0 {
         let code = code_in(a.known, weight_in(key.view_of(), at, a.width))
@@ -132,3 +151,6 @@ priv fn push_macos(a: Alphabet, d: [u8], from: u64, to: u64, skip: u64, most: u6
         at += a.width
     }
 }
+
+/// The code of the least weight that has one.
+const FIRST_CODE: u8 = 2

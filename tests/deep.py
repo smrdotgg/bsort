@@ -3,7 +3,7 @@
 
 usage: tests/deep.py BSORT [--gnu SORT] [--seconds N] [--seed N] [--lines N]
 """
-import argparse, os, random, shlex, shutil, subprocess, sys, tempfile, time
+import argparse, os, random, re, shlex, shutil, subprocess, sys, tempfile, time
 
 WORDS = ["the", "The", "THE", "of", "a", "A", "und", "über", "Über", "naïve", "naive", "co-op", "coop", "Coop", "straße", "strasse",
          "L·l", "Ll", "日本", "日本語", "жук", "Жук", "x" * 30, "x" * 30 + "y", "x" * 30 + "Y", "X" * 30, '"the', "(the)", "the ",
@@ -49,6 +49,8 @@ def main():
             env = {**os.environ, "LC_ALL": r.choice(["C", "en_US.UTF-8", "en_US.UTF-8"])}
             threads = f"--parallel={r.choice([1, 2, 3, 4])}"
             want, got = [subprocess.run([s, threads] + args + [path], env=env, capture_output=True) for s in (o.gnu, exe)]
+            # On macOS, GNU sort gives up on text that isn't valid, which options can make it.
+            if re.search(rb"string (comparison|transformation) failed", want.stderr): continue
             ran += 1
             if (want.returncode, want.stdout) != (got.returncode, got.stdout):
                 bad, kept = bad + 1, True

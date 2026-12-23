@@ -47,6 +47,8 @@ pub struct Locale {
     pub gappy: bool
     /// The bytes that have a weight of their own there.
     pub weighty: [bool; 256]
+    /// Bytes per weight on each level of its keys there.
+    pub widths: Vec<u64>
     pub collate_name: str
     pub utf8: bool
     /// The environment asks for a locale that isn't there.
@@ -80,6 +82,7 @@ pub fn Locale.c() -> Locale {
         tables: .None,
         gappy: false,
         weighty: [false; 256],
+        widths: [],
         collate_name: "C",
         utf8: false,
         missing: false,
@@ -152,6 +155,16 @@ pub fn Locale.from_env() -> Locale needs { C, bsort.collate.Raw } {
             let one: [u8; 2] = [i.to_u8(), 0]
             loc.weighty[i] = has_weight(one)
         }
+        // The key of a letter has one weight per level, with dots between.
+        let key = std.bytes.Bytes.new()
+        let letter: [u8; 2] = ['a', 0]
+        push_segment(letter, 1, mut key)
+        let from: u64 = 0
+        while from <= key.len() {
+            let to = std.bytes.find_byte(key.view_of(), from, key.len(), '.')
+            loc.widths.push(to - from)
+            from = to + 1
+        }
     }
     loc.collate_name = collate
     for i in 0..12 {
@@ -197,7 +210,11 @@ priv fn has_weight(text: [u8]) -> bool needs { C } {
 /// Appends bytes that order `text` the way `strcoll` does even where `strxfrm` has gaps.
 ///
 /// macOS leaves characters without weights, which is most scripts but Latin, for last. When all
-/// levels tie, it compares just those, by code point.
+/// levels tie, it compares just those, by code point. And the end of a text counts as the least
+/// weight there is, over and over, so tabs at the end only matter on the last level.
+///
+/// It has no order for a character without weight that comes after a tab: there, `strcoll` goes
+/// around in circles.
 pub fn Locale.push_order(l: Locale, text: [u8], mut scratch: std.bytes.Bytes, mut out: std.bytes.Bytes) needs { C } {
     if !l.gappy { return push_key(text, mut scratch, mut out) }
     let n = text.len()
@@ -205,15 +222,43 @@ pub fn Locale.push_order(l: Locale, text: [u8], mut scratch: std.bytes.Bytes, mu
     loop {
         let to = std.bytes.find_byte(text, from, n, 0)
         scratch.clear()
-        scratch.push_bytes(text[from..to])
-        scratch.push_byte(0)
-        if to > from { push_segment(scratch.view_of(), to - from, mut out) }
+        if to > from {
+            scratch.push_bytes(text[from..to])
+            scratch.push_byte(0)
+            let key = std.bytes.Bytes.new()
+            push_segment(scratch.view_of(), to - from, mut key)
+            l.push_trimmed(key.view_of(), mut out)
+        }
         out.push_byte(1)
         l.push_weightless(text[from..to], mut out)
         if to == n { break }
         out.push_byte(0)
         from = to + 1
     }
+}
+
+/// Appends a key without the least weights at the end of each level.
+priv fn Locale.push_trimmed(l: Locale, key: [u8], mut out: std.bytes.Bytes) {
+    let from: u64 = 0
+    for w in l.widths {
+        if from > key.len() { return }
+        let to = std.bytes.find_byte(key, from, key.len(), '.')
+        out.push_bytes(key[from..trimmed(key, from, to, w)])
+        if to < key.len() { out.push_byte('.') }
+        from = to + 1
+    }
+    if from < key.len() { out.push_bytes(key[from..key.len()]) }
+}
+
+/// Where the level `key[from..to]` ends without its least weights: a one after zeros, `width` bytes
+/// in all.
+pub fn trimmed(key: [u8], from: u64, to: u64, width: u64) -> u64 {
+    let end = to
+    while width > 0 && end - from >= width && key[end - 1] == '1' {
+        for i in end - width..end - 1 { if key[i] != '0' { return end } }
+        end -= width
+    }
+    end
 }
 
 /// Appends the characters of `d` that have no weight.
