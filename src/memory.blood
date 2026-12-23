@@ -32,6 +32,44 @@ pub fn available() -> u64 needs { std.os.Libc, bsort.posix.Calls } {
     std.num.min(free, if limit > used { limit - used } else { limit / 8 })
 }
 
+pub shareable extern service Pages {
+    /// Copying nothing gives the address of a buffer.
+    fn address(@ptr mut d: [u8], from: std.ffi.CStr, n: std.ffi.CSize) -> u64 = "memcpy";
+    fn mmap(@ptr mut at: [u8], n: std.ffi.CSize, access: i32, flags: i32, raw: i32, from: i64) -> i64 = "mmap";
+    fn madvise(@ptr mut at: [u8], n: std.ffi.CSize, advice: i32) -> i32 = "madvise";
+}
+
+const READ_WRITE: i32 = 3
+const PRIVATE_FIXED: i32 = 0x12
+const MADV_WILLNEED: i32 = 3
+/// Files can be mapped at multiples of this on every system: the largest page there is.
+pub const PAGE: u64 = 1 << 16
+
+/// How far into `d` the first page starts.
+pub fn first_page(mut d: [u8]) -> u64 needs { Pages } {
+    (PAGE - Pages.address(mut d, c"", std.ffi.CSize.from_u64(0)) % PAGE) % PAGE
+}
+
+/// Has the pages of `d`, which starts at one, show what a file holds from `at` on. Reading the file
+/// would copy it to new memory, which takes several times as long. Writing to `d` doesn't change
+/// the file. False if the file can't be mapped.
+pub fn map(mut d: [u8], raw: i32, at: u64) -> bool needs { Pages } {
+    let n = std.ffi.CSize.from_u64(d.len())
+    if Pages.mmap(mut d, n, READ_WRITE, PRIVATE_FIXED, raw, at.to_i64()) == -1 {
+        unmap(mut d)
+        return false
+    }
+    // Reads ahead, in case the file isn't in memory yet.
+    let _ = Pages.madvise(mut d, n, MADV_WILLNEED)
+    true
+}
+
+/// Makes the pages of `d` plain memory again.
+pub fn unmap(mut d: [u8]) needs { Pages } {
+    let anonymous = if std.os.target() is .MacOs { 0x1000 } else { 0x20 }
+    let _ = Pages.mmap(mut d, std.ffi.CSize.from_u64(d.len()), READ_WRITE, PRIVATE_FIXED | anonymous, -1, 0)
+}
+
 priv fn number(d: [u8]) -> Option<u64> {
     let at: u64 = 0
     let n: Option<u64> = try { std.bytes.parse_u64(d, 10, mut at)? }

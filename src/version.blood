@@ -29,6 +29,20 @@ priv fn code(c: u8) -> u8 {
     55 + (c - below)
 }
 
+/// [[code]] of 32 bytes at once.
+@inline(always)
+priv fn codes(v: simd<u8, 32>) -> simd<u8, 32> {
+    let add = v.wrapping_add(std.simd.u8x32.splat(55))
+    let take = std.simd.u8x32.select(v.in_range(58, 255), std.simd.u8x32.splat(10), std.simd.u8x32.splat(0))
+    take = std.simd.u8x32.select(v.in_range('A', 'Z'), std.simd.u8x32.splat(117), take)
+    take = std.simd.u8x32.select(v.in_range(91, 255), std.simd.u8x32.splat(36), take)
+    take = std.simd.u8x32.select(v.in_range('a', 'z'), std.simd.u8x32.splat(123), take)
+    take = std.simd.u8x32.select(v.in_range(123, 255), std.simd.u8x32.splat(62), take)
+    take = std.simd.u8x32.select(v.in_range('~', '~'), std.simd.u8x32.splat(180), take)
+    take = std.simd.u8x32.select(v.in_range(127, 255), std.simd.u8x32.splat(63), take)
+    add.wrapping_sub(take)
+}
+
 /// Where the file suffix `(\.[A-Za-z~][A-Za-z0-9~]*)*$` starts. It never covers all of `d`.
 priv fn suffix_start(d: [u8]) -> u64 {
     let cut = d.len()
@@ -62,17 +76,90 @@ priv fn encode_runs(d: [u8], mut out: std.bytes.Bytes) {
     out.push_byte(RUN_END)
 }
 
-/// Appends the bytes that order `d` as a version.
-pub fn encode(d: [u8], mut out: std.bytes.Bytes) {
-    let n = d.len()
+/// Appends the bytes that order `d[from..to]` as a version.
+@overflow(wrap)
+pub fn encode(d: [u8], from: u64, to: u64, mut out: std.bytes.Bytes) {
+    let n = to - from
     if n == 0 { out.push_byte(0); return }
-    if d[0] == '.' {
+    if d[from] == '.' {
         if n == 1 { out.push_byte(1); return }
-        if n == 2 && d[1] == '.' { out.push_byte(2); return }
+        if n == 2 && d[from + 1] == '.' { out.push_byte(2); return }
         out.push_byte(3)
-    } else {
-        out.push_byte(4)
+    } else { out.push_byte(4) }
+    if n > SHORT || to + 64 > d.len() {
+        let text = d[from..to]
+        encode_runs(text[0..suffix_start(text)], mut out)
+        encode_runs(text, mut out)
+        return
     }
-    encode_runs(d[0..suffix_start(d)], mut out)
-    encode_runs(d, mut out)
+    encode_short(d, from, n, mut out)
+}
+
+/// Versions up to this long are looked at as a whole.
+const SHORT: u64 = 64
+/// The most bytes [[push_runs]] writes for each byte of text, and besides.
+const GROWTH: u64 = 3
+const SLACK: u64 = 40
+
+/// [[encode]] for text of `n` bytes, which 64 more follow.
+@overflow(wrap)
+priv fn encode_short(d: [u8], from: u64, n: u64, mut out: std.bytes.Bytes) {
+    let a = std.simd.u8x32.load(d, from)
+    let b = std.simd.u8x32.load(d, from + 32)
+    let text: [u8; 96] = [0; 96]
+    let coded: [u8; 96] = [0; 96]
+    a.store(mut text, 0)
+    b.store(mut text, 32)
+    codes(a).store(mut coded, 0)
+    codes(b).store(mut coded, 32)
+    let within: u64 = if n == 64 { std.u64.MAX } else { (1 << n) - 1 }
+    let numeric = both(a.in_range('0', '9'), b.in_range('0', '9')) & within
+    let words = numeric | both(a.in_range('A', 'Z'), b.in_range('A', 'Z')) | both(a.in_range('a', 'z'), b.in_range('a', 'z')) | both(a.in_range('~', '~'), b.in_range('~', '~'))
+    // As in [[suffix_start]].
+    let cut = n
+    loop {
+        let other = ~words & (if cut == 64 { std.u64.MAX } else { (1 << cut) - 1 })
+        let i = 64 - other.leading_zeros()
+        if i < 2 || i == cut || text[i - 1] != '.' || (numeric >> i) & 1 == 1 { break }
+        cut = i - 1
+    }
+    let start = out.len()
+    out.resize(start + 2 * (n * GROWTH + SLACK), 0)
+    let to = out.slice_mut(start, start + 2 * (n * GROWTH + SLACK))
+    let used = push_runs(text, coded, numeric, cut, mut to, 0)
+    used = push_runs(text, coded, numeric, n, mut to, used)
+    out.truncate(start + used)
+}
+
+@inline(always)
+priv fn both(a: simd<bool, 32>, b: simd<bool, 32>) -> u64 { a.bitmask().to_u64() | (b.bitmask().to_u64() << 32) }
+
+/// [[encode_runs]] for the first `n` bytes of `text`, given their codes and which of them are digits.
+/// Writes to `out` from `from` on and returns where that ends.
+@overflow(wrap)
+priv fn push_runs(text: [u8; 96], coded: [u8; 96], numeric: u64, n: u64, mut out: [u8], from: u64) -> u64 {
+    let at = from
+    let i: u64 = 0
+    while i < n {
+        // Copies go past the end of a run, and the next one overwrites that.
+        let len = std.num.min((numeric >> i).trailing_zeros(), n - i)
+        std.simd.u8x32.load(coded, i & 63).store(mut out, at)
+        if len > 32 { std.simd.u8x32.load(coded, (i + 32) & 63).store(mut out, at + 32) }
+        at += len
+        i += len
+        out[at] = RUN_END
+        at += 1
+        while i < n && text[i] == '0' { i += 1 }
+        let ones = if i < n { std.num.min((~(numeric >> i)).trailing_zeros(), n - i) } else { 0 }
+        out[at] = ones.to_u8()
+        at += 1
+        if ones > 0 {
+            std.simd.u8x32.load(text, i & 63).store(mut out, at)
+            if ones > 32 { std.simd.u8x32.load(text, (i + 32) & 63).store(mut out, at + 32) }
+        }
+        at += ones
+        i += ones
+    }
+    out[at] = RUN_END
+    at + 1
 }

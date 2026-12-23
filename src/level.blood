@@ -326,16 +326,191 @@ pub fn Pool.gather(q: Pool, bucket: u64, from: u64, to: u64, mut out: Vec<bsort.
     }
 }
 
+/// A bucket this small is sorted by comparing.
+const FEW: u64 = 64
+/// The most bits [[Level.sort_bucket]] takes for a digit.
+const MAX_BITS: u64 = 10
+
+/// What sorting a bucket needs. Reused from bucket to bucket.
+pub struct Tally {
+    /// How many keys have each value of the upper digit, and of the lower.
+    high: [u32; 1024]
+    low: [u32; 1024]
+    half: Vec<bsort.record.Rec>
+}
+
+pub fn Tally.new() -> Tally { Tally { high: [0; 1024], low: [0; 1024], half: [] } }
+
+/// What two digits of a key are.
+@derive(Copy)
+priv struct Digits { lo: u64, shift: u64, bits: u64 }
+
+@inline(always) @overflow(wrap)
+priv fn Digits.of(g: Digits, key: u64) -> u64 { (key - g.lo) >> g.shift }
+
+/// The least and the most any key in the bucket can be.
+priv fn Level.range(lv: Level, pools: Vec<Pool>, bucket: u64) -> (u64, u64) {
+    let i = bucket - FIRST
+    if i > 0 && i < SPLITTERS { return (lv.splitters[i - 1], lv.splitters[i] - 1) }
+    // Nothing bounds these on one side.
+    let lo = std.u64.MAX
+    let hi: u64 = 0
+    for q in pools {
+        let block = q.first[bucket]
+        let left = q.count[bucket]
+        while left > 0 {
+            let base = block.to_u64() * BLOCK
+            let n = std.num.min(BLOCK, left)
+            for r in q.recs.view_of()[base..base + n] {
+                lo = std.num.min(lo, r.key)
+                hi = std.num.max(hi, r.key)
+            }
+            left -= n
+            block = q.next[block.to_u64()]
+        }
+    }
+    (lo, hi)
+}
+
+/// Makes `v` hold `n` records, whatever they are.
+priv fn make_room(mut v: Vec<bsort.record.Rec>, n: u64) {
+    if v.len() < n {
+        v.reserve(n - v.len())
+        while v.len() < n { v.push(bsort.record.ZERO) }
+    }
+}
+
+/// Puts a bucket's `count` records first in `out`, ordered by key.
+///
+/// Two passes order them by the two digits after what all of them share, the lower one first. Few
+/// have both in common, unless the keys are the same.
+@overflow(wrap)
+pub fn Level.sort_bucket(lv: Level, pools: Vec<Pool>, bucket: u64, count: u64, mut t: Tally, mut out: Vec<bsort.record.Rec>) {
+    if count <= FEW || bucket < FIRST || bucket >= HIGH {
+        out.clear()
+        for q in pools { q.gather(bucket, 0, q.count[bucket], mut out) }
+        bsort.record.sort_keys(mut out.view_of_mut())
+        return
+    }
+    let (lo, hi) = lv.range(pools, bucket)
+    let bits = std.num.min(64 - count.leading_zeros(), MAX_BITS)
+    let width = 64 - (hi - lo).leading_zeros()
+    let g = Digits { lo, shift: if width > 2 * bits { width - 2 * bits } else { 0 }, bits }
+    make_room(mut out, count)
+    make_room(mut t.half, count)
+    let size: u64 = 1 << bits
+    for i in 0..size {
+        t.high[i & 1023] = 0
+        t.low[i & 1023] = 0
+    }
+    for q in pools { q.tally(bucket, g, mut t) }
+    let a: u32 = 0
+    let b: u32 = 0
+    for i in 0..size {
+        let x = t.high[i & 1023]
+        t.high[i & 1023] = a
+        a += x
+        let y = t.low[i & 1023]
+        t.low[i & 1023] = b
+        b += y
+    }
+    for q in pools { q.scatter(bucket, g, mut t) }
+    let to = out.view_of_mut()
+    for r in t.half.view_of()[0..count] {
+        let i = (g.of(r.key) >> bits) & 1023
+        let at = t.high[i]
+        to[at.to_u64()] = r
+        t.high[i] = at + 1
+    }
+    if g.shift == 0 { return }
+    let i: u64 = 1
+    let last = g.of(to[0].key)
+    while i < count {
+        let x = g.of(to[i].key)
+        if x != last {
+            last = x
+            i += 1
+            continue
+        }
+        let j = i + 1
+        while j < count && g.of(to[j].key) == x { j += 1 }
+        bsort.record.sort_keys(mut to[i - 1..j])
+        i = j
+    }
+}
+
+@overflow(wrap)
+priv fn Pool.tally(q: Pool, bucket: u64, g: Digits, mut t: Tally) {
+    let block = q.first[bucket]
+    let left = q.count[bucket]
+    while left > 0 {
+        let base = block.to_u64() * BLOCK
+        let n = std.num.min(BLOCK, left)
+        for r in q.recs.view_of()[base..base + n] {
+            let x = g.of(r.key)
+            t.low[x & ((1 << g.bits) - 1) & 1023] += 1
+            t.high[(x >> g.bits) & 1023] += 1
+        }
+        left -= n
+        block = q.next[block.to_u64()]
+    }
+}
+
+/// Orders records by the lower digit.
+@overflow(wrap)
+priv fn Pool.scatter(q: Pool, bucket: u64, g: Digits, mut t: Tally) {
+    let block = q.first[bucket]
+    let left = q.count[bucket]
+    while left > 0 {
+        let base = block.to_u64() * BLOCK
+        let n = std.num.min(BLOCK, left)
+        for r in q.recs.view_of()[base..base + n] {
+            let i = g.of(r.key) & ((1 << g.bits) - 1) & 1023
+            let at = t.low[i]
+            t.half[at.to_u64()] = r
+            t.low[i] = at + 1
+        }
+        left -= n
+        block = q.next[block.to_u64()]
+    }
+}
+
 /// What a worker needs to place lines, apart from the pool it fills.
 pub struct Placer {
     scratch: bsort.key.Scratch
     enc: std.bytes.Bytes
     text: std.bytes.Bytes
     codes: Vec<u8>
+    /// Some lines, then what the stage compares of each, its key, and its bucket.
+    lines: Vec<u64>
+    from: Vec<u64>
+    to: Vec<u64>
+    keys: Vec<u64>
+    buckets: Vec<u32>
+    /// Keeps reads that only warm the cache from being optimized away.
+    warmth: u8
 }
 
+/// Bytes in which line ends are looked for before any line is placed.
+const SPAN: u64 = 1 << 12
+/// Lines that [[Placer]] holds at most: every byte of a span could be one.
+const MOST: u64 = SPAN + 8
+
 pub fn Placer.new() -> Placer {
-    Placer { scratch: bsort.key.Scratch.new(), enc: std.bytes.Bytes.new(), text: std.bytes.Bytes.new(), codes: [] }
+    Placer {
+        scratch: bsort.key.Scratch.new(), enc: std.bytes.Bytes.new(), text: std.bytes.Bytes.new(), codes: [],
+        lines: [], from: [], to: [], keys: [], buckets: [], warmth: 0,
+    }
+}
+
+/// Makes room for a span of lines.
+priv fn Placer.prepare(mut w: Placer) {
+    if !w.lines.is_empty() { return }
+    w.lines = Vec.filled(MOST, 0)
+    w.from = Vec.filled(MOST, 0)
+    w.to = Vec.filled(MOST, 0)
+    w.keys = Vec.filled(MOST, 0)
+    w.buckets = Vec.filled(MOST, 0)
 }
 
 /// The text a stage compares, as offsets into the line's text, or into `w.text` if the stage
@@ -417,45 +592,161 @@ priv fn Placer.try_gate(mut w: Placer, p: bsort.key.Plan, g: Gate, d: [u8], from
     (bucket, bsort.record.chunk(w.enc.view_of(), 0, n))
 }
 
-/// Puts the line `d[from..to]` in its bucket.
-@inline(always) @overflow(wrap)
-priv fn Placer.place(mut w: Placer, p: bsort.key.Plan, al: bsort.collate.Alphabet, lv: Level, d: [u8], from: u64, to: u64, mut q: Pool) needs { bsort.locale.C } {
-    let (bucket, key) = w.key_of(p, al, lv, d, from, to)
-    put(mut q, if bucket == FIRST { classify(lv.tree, key) } else { bucket }, bsort.record.Rec { key, loc: bsort.record.locate(from, to) })
+/// Puts the first `n` of `w.lines` in their buckets, in short passes that each do one thing.
+@overflow(wrap)
+priv fn Placer.place(mut w: Placer, p: bsort.key.Plan, al: bsort.collate.Alphabet, lv: Level, d: [u8], n: u64, mut q: Pool) needs { bsort.locale.C } {
+    let easy = !lv.gate.on && !lv.translates && lv.prefix.is_empty() && lv.head != .Encoded && lv.head != .Nothing
+    if easy {
+        find_all(p, lv.stage, d, w.lines.view_of()[0..n], mut w.from.view_of_mut(), mut w.to.view_of_mut())
+        let from = w.from.view_of()[0..n]
+        let to = w.to.view_of()[0..n]
+        let keys = w.keys.view_of_mut()
+        match lv.head {
+            .Number => number_keys(p, p.keys[lv.stage], d, from, to, mut keys)
+            .Codes => for i in 0..n { keys[i] = al.codes(p.locale, d, from[i], to[i]) ^ lv.flip }
+            _ => text_keys(d, from, to, lv.flip, mut keys)
+        }
+        classify_all(lv.tree, w.keys.view_of()[0..n], mut w.buckets.view_of_mut())
+    } else {
+        for i in 0..n {
+            let loc = w.lines[i]
+            let (bucket, key) = w.key_of(p, al, lv, d, bsort.record.start_of(loc), bsort.record.end_of(d, p.delim, loc))
+            w.keys[i] = key
+            w.buckets[i] = (if bucket == FIRST { classify(lv.tree, key) } else { bucket }).to_u32()
+        }
+    }
+    put_all(mut q, w.buckets.view_of()[0..n], w.keys.view_of()[0..n], w.lines.view_of()[0..n])
+}
+
+/// Where the text each line compares in a stage starts and ends.
+@inline(never) @overflow(wrap)
+priv fn find_all(p: bsort.key.Plan, stage: u64, d: [u8], lines: [u64], mut from: [u64], mut to: [u64]) {
+    let n = lines.len()
+    if stage >= p.keys.len() || p.keys[stage].is_line() {
+        for i in 0..n {
+            let at = bsort.record.start_of(lines[i])
+            from[i] = at
+            to[i] = bsort.record.end_of(d, p.delim, lines[i])
+        }
+        return
+    }
+    let k = p.keys[stage]
+    for i in 0..n {
+        let (a, b) = bsort.key.find_key(p, k, d, bsort.record.start_of(lines[i]), bsort.record.end_of(d, p.delim, lines[i]))
+        from[i] = a
+        to[i] = b
+    }
+}
+
+@inline(never) @overflow(wrap)
+priv fn text_keys(d: [u8], from: [u64], to: [u64], flip: u64, mut keys: [u64]) {
+    for i in 0..from.len() { keys[i] = bsort.record.chunk(d, from[i], to[i]) ^ flip }
+}
+
+@inline(never) @overflow(wrap)
+priv fn number_keys(p: bsort.key.Plan, k: bsort.key.Key, d: [u8], from: [u64], to: [u64], mut keys: [u64]) {
+    for i in 0..from.len() { keys[i] = bsort.key.number_head(p, k, d, from[i], to[i]) }
+}
+
+@inline(never) @overflow(wrap)
+priv fn classify_all(tree: [u64; 256], keys: [u64], mut buckets: [u32]) {
+    for i in 0..keys.len() { buckets[i] = classify(tree, keys[i]).to_u32() }
+}
+
+@inline(never) @overflow(wrap)
+priv fn put_all(mut q: Pool, buckets: [u32], keys: [u64], lines: [u64]) {
+    for i in 0..buckets.len() { put(mut q, buckets[i].to_u64(), bsort.record.Rec { key: keys[i], loc: lines[i] }) }
 }
 
 /// Places every line of `d[from..to]`, which ends with a delimiter.
 @overflow(wrap)
 pub fn Placer.place_text(mut w: Placer, p: bsort.key.Plan, al: bsort.collate.Alphabet, lv: Level, d: [u8], from: u64, to: u64, mut q: Pool) needs { bsort.locale.C } {
+    w.prepare()
     let start = from
     let at = from
     while at < to {
-        let m = std.bytes.mask64(d, at, p.delim)
-        if to - at < 64 { m &= (1 << (to - at)) - 1 }
-        while m != 0 {
-            let end = at + m.trailing_zeros()
-            w.place(p, al, lv, d, start, end, mut q)
+        let n = find_ends(d, at, std.num.min(at + SPAN, to), p.delim, mut w.buckets.view_of_mut())
+        let ends = w.buckets.view_of()[0..n]
+        let lines = w.lines.view_of_mut()
+        for i in 0..n {
+            let end = at + ends[i].to_u64()
+            lines[i] = bsort.record.locate(start, end)
             start = end + 1
+        }
+        w.place(p, al, lv, d, n, mut q)
+        at += SPAN
+    }
+}
+
+/// Writes where the delimiters in `d[from..to]` are, counted from `from`, and returns how many there
+/// are. Lines are too irregular for the processor to guess how many end in each 64 bytes, so a few
+/// ends are written whether they are there or not.
+@inline(never) @overflow(wrap)
+priv fn find_ends(d: [u8], from: u64, to: u64, delim: u8, mut ends: [u32]) -> u64 {
+    let n: u64 = 0
+    let at = from
+    while at < to {
+        let m = std.bytes.mask64(d, at, delim)
+        if to - at < 64 { m &= (1 << (to - at)) - 1 }
+        let base = at - from
+        let count = m.popcount()
+        for i in 0..4 {
+            ends[n + i] = (base + m.trailing_zeros()).to_u32()
             m &= m - 1
         }
+        if count > 4 {
+            for i in 4..8 {
+                ends[n + i] = (base + m.trailing_zeros()).to_u32()
+                m &= m - 1
+            }
+            let i = n + 8
+            while m != 0 {
+                ends[i] = (base + m.trailing_zeros()).to_u32()
+                m &= m - 1
+                i += 1
+            }
+        }
+        n += count
         at += 64
     }
+    n
 }
 
 /// Places the lines another pool holds in one bucket.
 pub fn Placer.place_bucket(mut w: Placer, p: bsort.key.Plan, al: bsort.collate.Alphabet, lv: Level, d: [u8], from: Pool, bucket: u64, mut q: Pool) needs { bsort.locale.C } {
+    w.prepare()
     let block = from.first[bucket]
     let left = from.count[bucket]
-    while block != NO_BLOCK && left > 0 {
-        let base = block.to_u64() * BLOCK
-        let n = std.num.min(BLOCK, left)
-        for i in base..base + n {
-            let loc = from.recs[i].loc
-            w.place(p, al, lv, d, bsort.record.start_of(loc), bsort.record.end_of(d, p.delim, loc), mut q)
+    while left > 0 {
+        let n: u64 = 0
+        while left > 0 && n + BLOCK <= MOST_AGAIN {
+            let base = block.to_u64() * BLOCK
+            let some = std.num.min(BLOCK, left)
+            for r in from.recs.view_of()[base..base + some] {
+                w.lines[n] = r.loc
+                n += 1
+            }
+            left -= some
+            block = from.next[block.to_u64()]
         }
-        left -= n
-        block = from.next[block.to_u64()]
+        w.warmth ^= warm(d, w.lines.view_of()[0..n])
+        w.place(p, al, lv, d, n, mut q)
     }
+}
+
+/// Lines placed again at a time. They are far apart in memory by then.
+const MOST_AGAIN: u64 = 256
+
+/// Reads the start of every line, so that many reads wait for memory at the same time.
+@inline(never) @overflow(wrap)
+priv fn warm(d: [u8], lines: [u64]) -> u8 {
+    let x: u8 = 0
+    for loc in lines {
+        let at = bsort.record.start_of(loc)
+        x ^= d[at] ^ d[at + 63]
+        if loc & bsort.record.LEN_MAX > 64 { x ^= d[at + std.num.min(loc & bsort.record.LEN_MAX, 127)] }
+    }
+    x
 }
 
 /// Locations of about [[SAMPLE]] lines spread evenly over the lines in `d[0..n]`.

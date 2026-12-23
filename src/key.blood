@@ -118,14 +118,62 @@ pub fn Plan.translates(p: Plan, stage: u64) -> bool {
     words && (k.fold || k.skip != .Nothing)
 }
 
+/// Whether the key is the whole line.
+pub fn Key.is_line(k: Key) -> bool { k.from_field == 0 && k.from_char == 0 && !k.from_blanks && k.to_field == NONE }
+
 /// Where the text a stage compares is in the line `d[from..to]`.
 @inline
 pub fn range_of(p: Plan, stage: u64, d: [u8], from: u64, to: u64) -> (u64, u64) {
     if stage >= p.keys.len() { return (from, to) }
-    let k = p.keys[stage]
+    find_key(p, p.keys[stage], d, from, to)
+}
+
+/// Where a key starts and ends in the line `d[from..to]`. 64 bytes past it must be readable.
+@inline @overflow(wrap)
+pub fn find_key(p: Plan, k: Key, d: [u8], from: u64, to: u64) -> (u64, u64) {
+    let fields = k.from_char == 0 && k.to_char == 0 && !k.from_blanks && k.to_field >= k.from_field
+    if fields && p.tab != NONE { return find_fields(p.tab, k.from_field, k.to_field, d, from, to) }
+    if fields && p.locale.classes.common_blanks { return find_fields(NONE, k.from_field, k.to_field, d, from, to) }
     let start = key_start(p, k, d, from, to)
     let end = key_end(p, k, d, from, to)
     (start, if end < start { start } else { end })
+}
+
+/// Where whole fields `first..=last` start and end, found in one go. `tab` is as in [[Plan]], and
+/// blanks are the usual ones.
+@inline(always) @overflow(wrap)
+priv fn find_fields(tab: u64, first: u64, last: u64, d: [u8], from: u64, to: u64) -> (u64, u64) {
+    let start = if first == 0 { from } else { NONE }
+    if first == 0 && last == NONE { return (from, to) }
+    let at = from
+    // How many fields ended before `at`.
+    let seen: u64 = 0
+    // Blanks at the start of the line don't end a field.
+    let carry: u64 = 1
+    while at < to {
+        let ends = if tab != NONE { std.bytes.mask64(d, at, tab.to_u8()) } else {
+            let blank = std.bytes.mask64_3(d, at, ' ', '\t', '\n')
+            let edges = blank & ~((blank << 1) | carry)
+            carry = blank >> 63
+            edges
+        }
+        if to - at < 64 { ends &= (1 << (to - at)) - 1 }
+        let here = seen + ends.popcount()
+        if start == NONE && here >= first {
+            let m = ends
+            for _ in 1..first - seen { m &= m - 1 }
+            start = at + m.trailing_zeros() + (if tab != NONE { 1 } else { 0 })
+            if last == NONE { return (start, to) }
+        }
+        if here > last {
+            let m = ends
+            for _ in 0..last - seen { m &= m - 1 }
+            return (start, at + m.trailing_zeros())
+        }
+        seen = here
+        at += 64
+    }
+    (if start == NONE { to } else { start }, to)
 }
 
 @inline(always)
@@ -301,6 +349,7 @@ priv fn push_key(p: Plan, k: Key, d: [u8], from: u64, to: u64, closed: bool, mut
         return
     }
     if k.skip == .Nothing && !k.fold {
+        if k.kind == .Version { return bsort.version.encode(d, start, end, mut out) }
         push_words(p, k.kind, d[start..end], closed, mut s, mut out)
         return
     }
@@ -328,7 +377,7 @@ priv fn push_number(p: Plan, k: Key, d: [u8], start: u64, end: u64, mut out: std
 /// Appends a key that compares characters rather than numbers.
 priv fn push_words(p: Plan, kind: Kind, text: [u8], closed: bool, mut s: Scratch, mut out: std.bytes.Bytes) needs { bsort.locale.C } {
     match kind {
-        .Version => bsort.version.encode(text, mut out)
+        .Version => bsort.version.encode(text, 0, text.len(), mut out)
         .Random => {
             s.key.clear()
             s.key.push_bytes(p.salt)
@@ -382,7 +431,8 @@ pub fn encode_text(p: Plan, stage: u64, d: [u8], from: u64, to: u64, mut s: Scra
     if stage >= p.keys.len() { return push_text(p, d[from..to], true, mut s, mut out) }
     let k = p.keys[stage]
     match k.kind {
-        .Text | .Version | .Random => push_words(p, k.kind, d[from..to], true, mut s, mut out)
+        .Version => bsort.version.encode(d, from, to, mut out)
+        .Text | .Random => push_words(p, k.kind, d[from..to], true, mut s, mut out)
         _ => push_number(p, k, d, from, to, mut out)
     }
 }

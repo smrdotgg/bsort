@@ -3,11 +3,11 @@ namespace bsort.queue
 
 /// Finished tasks waiting for their turn, and buffers waiting for a task.
 priv struct Waiting {
-    ready: Vec<Option<std.bytes.Bytes>>
+    ready: Vec<Option<bsort.sink.Lines>>
     /// The task whose lines go out next.
     next: u64
     writing: bool
-    free: Vec<std.bytes.Bytes>
+    free: Vec<bsort.sink.Lines>
 }
 
 /// What the workers of one job share.
@@ -50,15 +50,15 @@ pub fn Queue.next_task(s: Queue) -> Option<u64> {
 }
 
 /// An empty buffer for a task to fill.
-pub fn Queue.spare(s: Queue) -> std.bytes.Bytes {
-    let buf = s.waiting.with { mut q => q.free.pop() ?? std.bytes.Bytes.new() }
-    buf.clear()
+pub fn Queue.spare(s: Queue) -> bsort.sink.Lines {
+    let buf = s.waiting.with { mut q => q.free.pop() ?? bsort.sink.Lines.new() }
+    buf.used = 0
     buf
 }
 
 /// Queues a finished task. True if the caller has to write now.
-pub fn Queue.finish(s: Queue, i: u64, move lines: std.bytes.Bytes) -> bool {
-    let done: Option<std.bytes.Bytes> = .Some(move lines)
+pub fn Queue.finish(s: Queue, i: u64, move lines: bsort.sink.Lines) -> bool {
+    let done: Option<bsort.sink.Lines> = .Some(move lines)
     s.waiting.with { mut q =>
         q.ready[i] = done.take()
         let turn = !q.writing && q.next == i
@@ -83,7 +83,7 @@ pub fn Queue.write_ready(s: Queue) needs { std.os.Libc } fails { std.os.Errno } 
         }
         if !s.failed.load(.Relaxed) {
             errdefer s.give_up()
-            if taken is .Some(lines) { s.out.with_try { mut o => o.take(lines.view_of())? } }
+            if taken is .Some(lines) { s.out.with_try { mut o => o.take(lines.view())? } }
         }
         more = s.waiting.with { mut q =>
             if taken.take() is .Some(lines) { q.free.push(lines) }

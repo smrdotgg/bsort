@@ -42,9 +42,58 @@ priv struct Scan {
     grouped: bool
 }
 
-/// Reads `d[from..to]`, which starts past any blanks. Anything that isn't a number is zero.
-@overflow(wrap)
+/// Up to eight digits from `d[at..to]` as a number, and how many there are. Eight bytes past `to`
+/// must be readable.
+@inline(always) @overflow(wrap)
+priv fn digits(d: [u8], at: u64, to: u64) -> (u64, u64) {
+    let v = std.bytes.load_u64_le(d, at) ^ 0x3030_3030_3030_3030
+    // The top bit of every byte that isn't a digit.
+    let bad = (((v & 0x7F7F_7F7F_7F7F_7F7F) + 0x7676_7676_7676_7676) | v) & 0x8080_8080_8080_8080
+    let n = std.num.min(bad.trailing_zeros() / 8, to - at)
+    if n == 0 { return (0, 0) }
+    // Zeros come first now. Neighbors join into numbers of two digits, then four, then eight.
+    v <<= 64 - 8 * n
+    v = v * 10 + (v >> 8)
+    v = ((v & 0xFF_0000_00FF) * 0xF_4240_0000_0064 + ((v >> 16) & 0xFF_0000_00FF) * 0x2710_0000_0001) >> 32
+    (v, n)
+}
+
+/// Reads `d[from..to]`, which starts past any blanks. Anything that isn't a number is zero. Eight
+/// bytes past `to` must be readable.
+@inline @overflow(wrap)
 priv fn scan(d: [u8], from: u64, to: u64, p: Punct) -> Scan {
+    let negative = from < to && d[from] == '-'
+    let at = from + (if negative { 1 } else { 0 })
+    let (lead, ints) = digits(d, at, to)
+    if ints == 0 || d[at] == '0' { return scan_any(d, from, to, p) }
+    let end = at + ints
+    if ints == 8 {
+        let (rest, n) = digits(d, end, to)
+        if n == 8 { return scan_any(d, from, to, p) }
+        lead = lead * POW10[n] + rest
+        ints += n
+        end += n
+    }
+    let taken = ints
+    if end < to {
+        let c = d[end].to_u64()
+        if c == p.group { return scan_any(d, from, to, p) }
+        if c == p.point {
+            let (rest, n) = digits(d, end + 1, to)
+            taken += n
+            if n == 8 || taken > LEAD_DIGITS { return scan_any(d, from, to, p) }
+            lead = lead * POW10[n] + rest
+            end += 1 + n
+        }
+    }
+    lead *= POW10[LEAD_DIGITS - taken]
+    let head = ((0x81 + ints) << 56) | (lead << 2)
+    Scan { head: head ^ (if negative { std.u64.MAX } else { 0 }), int_digits: ints, negative, more: false, lead, end, grouped: false }
+}
+
+/// Like [[scan]], for numbers of any shape.
+@inline(never) @overflow(wrap)
+priv fn scan_any(d: [u8], from: u64, to: u64, p: Punct) -> Scan {
     let i = from
     let negative = i < to && d[i] == '-'
     if negative { i += 1 }

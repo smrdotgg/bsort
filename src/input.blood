@@ -3,9 +3,20 @@ namespace bsort.input
 
 /// Whole lines from the inputs, back to back.
 pub struct Batch {
-    pub data: std.bytes.Bytes
+    data: std.bytes.Bytes
+    /// Where the text starts.
+    start: u64
+    /// Where a page starts that a file can be mapped at, if one can.
+    page: u64
+    maps: bool
+    /// Bytes from there that show a file.
+    mapped: u64
+    /// Whether there is more of that file, and whether [[Batch.drop_front]] made room for it.
+    live: bool
+    fresh: bool
     /// Bytes read so far. Past the last delimiter they start a line whose rest is still to come.
     pub used: u64
+    /// About how many lines there are.
     pub lines: u64
     /// Nothing is left to read.
     pub done: bool
@@ -14,13 +25,19 @@ pub struct Batch {
 /// Memory for one line besides its text: its record, and the slack in the blocks that hold them.
 pub const PER_LINE: u64 = 20
 
-pub fn Batch.new(room: u64) -> Batch {
-    Batch { data: std.bytes.Bytes.zeroed(room + bsort.record.PAD), used: 0, lines: 0, done: false }
+pub fn Batch.new(room: u64) -> Batch needs { bsort.memory.Pages } {
+    let large = room >= MIN_MAP
+    let data = std.bytes.Bytes.zeroed(room + bsort.record.PAD + (if large { 2 * bsort.memory.PAGE } else { 0 }))
+    let page = if large { bsort.memory.first_page(mut data.slice_mut(0, bsort.memory.PAGE)) } else { 0 }
+    Batch { data, start: page, page, maps: large, mapped: 0, live: false, fresh: false, used: 0, lines: 0, done: false }
 }
+
+/// The text, and whatever the buffer holds after it.
+pub fn Batch.view(b: Batch) -> [u8] { b.data.view_range(b.start, b.data.len()) }
 
 /// Where the whole lines end.
 pub fn Batch.whole(b: Batch, delim: u8) -> u64 {
-    match std.bytes.rfind_byte(b.data.view_range(0, b.used), delim) {
+    match std.bytes.rfind_byte(b.view()[0..b.used], delim) {
         .Some(i) => i + 1
         .None => 0
     }
@@ -28,9 +45,23 @@ pub fn Batch.whole(b: Batch, delim: u8) -> u64 {
 
 /// Drops the first `n` bytes to make room for more.
 pub fn Batch.drop_front(mut b: Batch, n: u64) {
-    b.data.copy_within(0, n, b.used - n)
     b.used -= n
     b.lines = 0
+    b.start += n
+    if b.live {
+        // The next part gets mapped from where that line starts.
+        b.fresh = false
+        return
+    }
+    b.data.copy_within(b.page, b.start, b.used)
+    b.start = b.page
+}
+
+/// Lets go of the memory.
+pub fn Batch.release(mut b: Batch) needs { bsort.memory.Pages } {
+    if b.mapped > 0 { bsort.memory.unmap(mut b.data.slice_mut(b.page, b.page + b.mapped)) }
+    b.mapped = 0
+    b.data = std.bytes.Bytes.new()
 }
 
 /// A file being read. A regular one is read in parallel, up to the size it had when opened.
@@ -38,6 +69,8 @@ pub fn Batch.drop_front(mut b: Batch, n: u64) {
 priv struct Source { raw: i32, at: u64, left: u64 }
 
 pub struct Reader {
+    /// Whether large files are mapped. Nothing may write to them meanwhile.
+    pub maps: bool
     files: Vec<std.bytes.Bytes>
     next: u64
     open: Option<Source>
@@ -46,7 +79,7 @@ pub struct Reader {
 }
 
 pub fn Reader.new(files: Vec<std.bytes.Bytes>, delim: u8, utf8: bool) -> Reader {
-    Reader { files: files.clone(), next: 0, open: .None, delim, utf8 }
+    Reader { maps: false, files: files.clone(), next: 0, open: .None, delim, utf8 }
 }
 
 const S_IFMT: u16 = 0o170000
@@ -149,12 +182,75 @@ const LEAST: u64 = 1 << 16
 priv fn Batch.room(b: Batch, budget: u64) -> u64 {
     let held = b.used + b.lines * PER_LINE
     if held >= budget { return 0 }
-    let average = if b.lines == 0 { 8 } else { std.num.max(b.used / b.lines, 1) }
-    (budget - held) / (average + PER_LINE) * average
+    fitting(budget - held, b.used, b.lines)
+}
+
+/// How many bytes of text fit in `budget` if `lines` take `bytes`.
+priv fn fitting(budget: u64, bytes: u64, lines: u64) -> u64 {
+    let average = if lines == 0 { 8 } else { std.num.max(bytes / lines, 1) }
+    budget / (average + PER_LINE) * average
+}
+
+/// Files with less to read than this aren't mapped.
+const MIN_MAP: u64 = 1 << 22
+/// Where lines are counted to tell how many there are, and how many bytes at each place.
+const SPOTS: u64 = 256
+const SPOT: u64 = 1 << 10
+
+/// About how many lines `d` has.
+priv fn estimate(d: [u8], delim: u8) -> u64 {
+    if d.len() <= SPOTS * SPOT { return std.bytes.count_byte(d, delim) }
+    let n: u64 = 0
+    for i in 0..SPOTS {
+        let at = d.len() / SPOTS * i
+        n += std.bytes.count_byte(d[at..at + SPOT], delim)
+    }
+    // Rather too many than too few.
+    (n + 1) * (d.len() / (SPOTS * SPOT) + 1)
+}
+
+/// Maps as much of a file as fits. Zero if it should be read instead.
+priv fn Reader.map(r: Reader, mut s: Source, mut b: Batch, budget: u64) -> u64 needs { bsort.memory.Pages } {
+    if b.live {
+        b.live = false
+        if b.fresh {
+            // One line fills all of it. Reading goes on where this ends, and makes the buffer grow.
+            b.maps = false
+            b.lines = 0
+            return 0
+        }
+        // A line that was cut off comes back whole.
+        s.at -= b.used
+        s.left += b.used
+        b.used = 0
+        b.start = b.page
+    } else if s.left < MIN_MAP { return 0 }
+    if !r.maps || !b.maps || b.used > 0 { return 0 }
+    let skip = s.at % bsort.memory.PAGE
+    let n = std.num.min(s.left + skip, b.data.len() - b.page - bsort.record.PAD - 1)
+    if b.mapped > n { bsort.memory.unmap(mut b.data.slice_mut(b.page, b.page + b.mapped)) }
+    b.mapped = 0
+    if !bsort.memory.map(mut b.data.slice_mut(b.page, b.page + n), s.raw, s.at - skip) { return 0 }
+    b.mapped = n
+    b.start = b.page + skip
+    let got = n - skip
+    let lines = estimate(b.view()[0..got], r.delim)
+    let most = fitting(budget, got, lines)
+    if got > most {
+        lines = (lines.to_f64() * (most.to_f64() / got.to_f64())).to_u64()
+        got = most
+    }
+    b.lines = lines
+    b.used = got
+    s.at += got
+    s.left -= got
+    b.live = s.left > 0
+    b.fresh = true
+    got
 }
 
 /// Reads until memory for text and records nears `budget`, or everything is read.
-pub fn Reader.fill(mut r: Reader, mut b: Batch, budget: u64) needs { std.os.Libc, std.tasks.Tasks } fails { bsort.fault.Fault } {
+pub fn Reader.fill(mut r: Reader, mut b: Batch, budget: u64) needs { std.os.Libc, std.tasks.Tasks, bsort.memory.Pages } fails { bsort.fault.Fault } {
     loop {
         let source = match r.open {
             .Some(s) => s
@@ -169,15 +265,25 @@ pub fn Reader.fill(mut r: Reader, mut b: Batch, budget: u64) needs { std.os.Libc
                 Source { raw, at, left }
             }
         }
+        if r.map(mut source, mut b, budget) > 0 {
+            r.open = .Some(source)
+            if source.left > 0 { return }
+            // Like in [[Reader.take]].
+            seek(source.raw, source.at)
+            continue
+        }
         r.open = .Some(source)
         let room = b.room(budget)
         if room < LEAST && b.lines > 0 { return }
         // The buffer grows as input of unknown size turns up. A line longer than the budget has to
         // fit all the same.
-        let space = b.data.len() - bsort.record.PAD - b.used
+        let space = b.data.len() - bsort.record.PAD - b.start - b.used
         if space < 2 {
             let more = std.num.max(std.num.min(b.data.len(), room), LEAST)
             b.data.resize(b.data.len() + more, 0)
+            // It may have moved.
+            b.maps = false
+            b.mapped = 0
             space += more
         }
         let most = std.num.min(space - 1, std.num.max(room, LEAST))
@@ -187,8 +293,8 @@ pub fn Reader.fill(mut r: Reader, mut b: Batch, budget: u64) needs { std.os.Libc
         }
         r.open = .Some(source)
         if got > 0 { continue }
-        if b.used > 0 && b.data.byte(b.used - 1) != r.delim {
-            b.data.set(b.used, r.delim)
+        if b.used > 0 && b.data.byte(b.start + b.used - 1) != r.delim {
+            b.data.set(b.start + b.used, r.delim)
             b.used += 1
             b.lines += 1
         }
@@ -199,7 +305,7 @@ pub fn Reader.fill(mut r: Reader, mut b: Batch, budget: u64) needs { std.os.Libc
 
 /// Reads at most `most` bytes of a file. Zero is its end.
 priv fn Reader.take(r: Reader, mut s: Source, mut b: Batch, most: u64) -> u64 needs { std.os.Libc, std.tasks.Tasks } fails { std.os.Errno } {
-    let from = b.used
+    let from = b.start + b.used
     if s.left == 0 {
         let n = read_some(s.raw, mut b.data.slice_mut(from, from + std.num.min(most, CHUNK)))?
         b.lines += std.bytes.count_byte(b.data.view_range(from, from + n), r.delim)

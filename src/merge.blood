@@ -168,7 +168,7 @@ priv fn work(p: bsort.key.Plan, store: bsort.store.Store, parts: Vec<Part>, cuts
         if parts[i].same {
             // Runs are in input order, and so are equal lines within them.
             let end = if p.unique && n > 0 { std.bytes.find_byte(text.view_of(), 0, n, p.delim) + 1 } else { n }
-            buf.push_bytes(text.view_of()[0..end])
+            buf.push(text.view_of()[0..end])
         } else {
             text.resize(n + bsort.record.PAD, 0)
             let sorted = bsort.engine.sort(p, text.view_of(), n, n / average, 1, bsort.sink.Sink.memory(move buf))?

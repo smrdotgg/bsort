@@ -9,6 +9,7 @@ namespace bsort.refine
 pub struct Desk {
     /// The lines being sorted.
     pub recs: Vec<bsort.record.Rec>
+    pub tally: bsort.level.Tally
     /// Keeps reads that only warm the cache from being optimized away.
     pub warmth: u8
     /// The texts one stage compares, and records that point to them. In the end their keys are
@@ -31,7 +32,7 @@ pub struct Desk {
 
 pub fn Desk.new() -> Desk {
     Desk {
-        recs: [], warmth: 0, spans: [], order: [], text: std.bytes.Bytes.new(), rank: 0, mixed: false, distinct: [],
+        recs: [], tally: bsort.level.Tally.new(), warmth: 0, spans: [], order: [], text: std.bytes.Bytes.new(), rank: 0, mixed: false, distinct: [],
         keys: std.bytes.Bytes.new(), made: [], names: [], ranks: [], table: [], scratch: bsort.key.Scratch.new(),
     }
 }
