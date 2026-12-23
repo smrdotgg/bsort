@@ -1,0 +1,56 @@
+name: Benchmark
+
+# Runs by hand, and for every release (see release.yml). Results are in the run's summary and
+# artifacts.
+on:
+  workflow_dispatch:
+    inputs:
+      only:
+        description: Only cases whose description contains this
+        default: ""
+      runs:
+        description: Runs of each program per case
+        default: "5"
+      scale:
+        description: Size of the inputs, 1 being a few million lines
+        default: "1"
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x64, os: ubuntu-24.04 }
+          - { name: linux-arm64, os: ubuntu-24.04-arm }
+          - { name: macos-arm64, os: macos-15 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/blood
+      - run: blood build --release -o bsort
+      - if: runner.os == 'Linux'
+        run: sudo locale-gen en_US.UTF-8
+      - if: runner.os == 'macOS'
+        run: brew list coreutils >/dev/null 2>&1 || brew install coreutils
+      - shell: bash
+        env:
+          ONLY: ${{ inputs.only }}
+          RUNS: ${{ inputs.runs || '5' }}
+          SCALE: ${{ inputs.scale || '1' }}
+        run: |
+          gnu=$(command -v gsort || echo /usr/bin/sort)
+          python3 bench/bench.py ./bsort --gnu "$gnu" --runs "$RUNS" --scale "$SCALE" ${ONLY:+--only "$ONLY"} --json "bench-${{ matrix.name }}.json" | tee bench.txt
+          { echo "### ${{ matrix.name }}"; echo '```'; cat bench.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: bench-${{ matrix.name }}
+          path: bench-*.json
