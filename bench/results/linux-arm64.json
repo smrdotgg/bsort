@@ -1,0 +1,350 @@
+{
+ "machine": {
+  "cpu": "Neoverse-N2",
+  "cores": 4,
+  "memory": 16715862016,
+  "system": "Linux 7.0.0-1020-azure",
+  "gnu": "sort (GNU coreutils) 9.4",
+  "bsort": "bsort 0.1.0"
+ },
+ "scale": 1.0,
+ "runs": 5,
+ "cases": [
+  {
+   "name": "Whole lines",
+   "command": "sort text",
+   "locale": "C",
+   "gnu": {
+    "tool": "gnu",
+    "wall": 1.627871940999995,
+    "fastest": 1.5934088650000149,
+    "slowest": 1.7465502759999936,
+    "cpu": 3.323376,
+    "memory": 657715200
+   },
+   "bsort": {
+    "tool": "bsort",
+    "wall": 0.19737380600000165,
+    "fastest": 0.19207818000000998,
+    "slowest": 0.19791457700000592,
+    "cpu": 0.701867,
+    "memory": 275935232
+   }
+  },
+  {
+   "name": "Whole lines",
+   "command": "sort text",
+   "locale": "en_US.UTF-8",
+   "gnu": {
+    "tool": "gnu",
+    "wall": 3.4482205549999776,
+    "fastest": 3.381301645999997,
+    "slowest": 3.4834004809999897,
+    "cpu": 9.265775000000001,
+    "memory": 658350080
+   },
+   "bsort": {
+    "tool": "bsort",
+    "wall": 0.21356009199999448,
+    "fastest": 0.20986708699999213,
+    "slowest": 0.22127737200000297,
+    "cpu": 0.776761,
+    "memory": 279257088
+   }
+  },
+  {
+   "name": "Whole lines, one thread",
+   "command": "sort --parallel=1 text",
+   "locale": "C",
+   "gnu": {
+    "tool": "gnu",
+    "wall": 3.000543680999982,
+    "fastest": 2.974182426999988,
+    "slowest": 3.023152775,
+    "cpu": 3.000187,
+    "memory": 417853440
+   },
+   "bsort": {
+    "tool": "bsort",
+    "wall": 0.5860976490000098,
+    "fastest": 0.5748272539999846,
+    "slowest": 0.5914526180000053,
+    "cpu": 0.640987,
+    "memory": 262172672
+   }
+  },
+  {
+   "name": "Whole lines, 100 MB of memory",
+   "command": "sort -S 100M text",
+   "locale": "C",
+   "gnu": {
+    "tool": "gnu",
+    "wall": 1.446357154999987,
+    "fastest": 1.3979472540000017,
+    "slowest": 1.5608214529999884,
+    "cpu": 2.422809,
+    "memory": 107589632
+   },
+   "bsort": {
+    "tool": "bsort",
+    "wall": 0.23270475699999338,
+    "fastest": 0.22712570499999174,
+    "slowest": 0.28361338799999203,
+    "cpu": 0.827052,
+    "memory": 108814336
+   }
+  },
+  {
+   "name": "Words with many repeats",
+   "command": "sort words",
+   "locale": "C",
+   "gnu": {
+    "tool": "gnu",
+    "wall": 2.36139305399999,
+    "fastest": 2.3276120179999964,
+    "slowest": 2.5185452559999817,
+    "cpu": 4.890841999999999,
+    "memory": 1041494016
+   },
+   "bsort": {
+    "tool": "bsort",
+    "wall": 0.26375762099999633,
+    "fastest": 0.2536719940000012,
+    "slowest": 0.27636788800001,
+    "cpu": 0.9846259999999999,
+    "memory": 259682304
+   }
+  },
+  {
+   "name": "Words with many repeats",
+   "command": "sort words",
+   "locale": "en_US.UTF-8",
+   "gnu": {
+    "tool": "gnu",
+    "wall": 5.620421109999995,
+    "fastest": 5.498368297000013,
+    "slowest": 5.705093500000004,
+    "cpu": 14.297958,
+    "memory": 1042259968
+   },
+   "bsort": {
+    "tool": "bsort",
+    "wall": 0.5088177670000107,
+    "fastest": 0.4989040669999838,
+    "slowest": 0.5266143990000103,
+    "cpu": 1.9522439999999999,
+    "memory": 288563200
+   }
+  },
+  {
+   "name": "Unique words",
+   "command": "sort -u words",
+   "locale": "en_US.UTF-8",
+   "gnu": {
+    "tool": "gnu",
+    "wall": 5.504963787999998,
+    "fastest": 5.40419317300001,
+    "slowest": 5.52764742200003,
+    "cpu": 14.22677,
+    "memory": 1042128896
+   },
+   "bsort": {
+    "tool": "bsort",
+    "wall": 0.4321630680000226,
+    "fastest": 0.42785922899997786,
+    "slowest": 0.4453035180000029,
+    "cpu": 1.636659,
+    "memory": 280436736
+   }
+  },
+  {
+   "name": "Numbers",
+   "command": "sort -n ints",
+   "locale": "C",
+   "gnu": {
+    "tool": "gnu",
+    "wall": 3.1562707990000263,
+    "fastest": 3.117742650000025,
+    "slowest": 3.2787516309999774,
+    "cpu": 8.132921,
+    "memory": 853929984
+   },
+   "bsort": {
+    "tool": "bsort",
+    "wall": 0.2858687160000386,
+    "fastest": 0.28351629600001615,
+    "slowest": 0.2965615090000142,
+    "cpu": 1.076334,
+    "memory": 226258944
+   }
+  },
+  {
+   "name": "Numbers",
+   "command": "sort -n ints",
+   "locale": "en_US.UTF-8",
+   "gnu": {
+    "tool": "gnu",
+    "wall": 3.2414809309999555,
+    "fastest": 3.205749327000035,
+    "slowest": 3.3060215480000466,
+    "cpu": 8.156186,
+    "memory": 854433792
+   },
+   "bsort": {
+    "tool": "bsort",
+    "wall": 0.28781734500000766,
+    "fastest": 0.282834720999972,
+    "slowest": 0.29630925100002514,
+    "cpu": 1.089973,
+    "memory": 227467264
+   }
+  },
+  {
+   "name": "File sizes",
+   "command": "sort -h sizes",
+   "locale": "C",
+   "gnu": {
+    "tool": "gnu",
+    "wall": 1.5300531010000213,
+    "fastest": 1.5200965440000118,
+    "slowest": 1.5614922490000254,
+    "cpu": 4.054239,
+    "memory": 438038528
+   },
+   "bsort": {
+    "tool": "bsort",
+    "wall": 0.14987357900002962,
+    "fastest": 0.14731940900003337,
+    "slowest": 0.1515849209999942,
+    "cpu": 0.556488,
+    "memory": 124416000
+   }
+  },
+  {
+   "name": "Version numbers",
+   "command": "sort -V versions",
+   "locale": "C",
+   "gnu": {
+    "tool": "gnu",
+    "wall": 0.6328966020000166,
+    "fastest": 0.6308088469999689,
+    "slowest": 0.6387783229999968,
+    "cpu": 1.851549,
+    "memory": 123072512
+   },
+   "bsort": {
+    "tool": "bsort",
+    "wall": 0.12884980299998006,
+    "fastest": 0.1281218309999872,
+    "slowest": 0.13033542699997724,
+    "cpu": 0.48243400000000003,
+    "memory": 48918528
+   }
+  },
+  {
+   "name": "Table by city, then amount",
+   "command": "sort -t $'\\t' -k3,3 -k4,4nr table",
+   "locale": "C",
+   "gnu": {
+    "tool": "gnu",
+    "wall": 2.803903520999995,
+    "fastest": 2.7820371340000065,
+    "slowest": 2.8482499519999465,
+    "cpu": 7.019486,
+    "memory": 561106944
+   },
+   "bsort": {
+    "tool": "bsort",
+    "wall": 0.3629257320000079,
+    "fastest": 0.35942115000000285,
+    "slowest": 0.36551503999999113,
+    "cpu": 1.358476,
+    "memory": 257585152
+   }
+  },
+  {
+   "name": "Table by city, then amount",
+   "command": "sort -t $'\\t' -k3,3 -k4,4nr table",
+   "locale": "en_US.UTF-8",
+   "gnu": {
+    "tool": "gnu",
+    "wall": 3.416520645999981,
+    "fastest": 3.3814163240000426,
+    "slowest": 3.4659806439999556,
+    "cpu": 9.201757,
+    "memory": 561881088
+   },
+   "bsort": {
+    "tool": "bsort",
+    "wall": 0.37163309499999286,
+    "fastest": 0.3701660959999913,
+    "slowest": 0.3790323370000124,
+    "cpu": 1.402904,
+    "memory": 258269184
+   }
+  },
+  {
+   "name": "Log by status, size, client",
+   "command": "sort -k7,7n -k8,8nr -k1,1 log",
+   "locale": "en_US.UTF-8",
+   "gnu": {
+    "tool": "gnu",
+    "wall": 5.197911575000035,
+    "fastest": 5.18780878299998,
+    "slowest": 5.2639464489999455,
+    "cpu": 15.067938,
+    "memory": 533307392
+   },
+   "bsort": {
+    "tool": "bsort",
+    "wall": 0.36864540300001636,
+    "fastest": 0.3662417039999468,
+    "slowest": 0.3707701179999958,
+    "cpu": 1.2330830000000002,
+    "memory": 359604224
+   }
+  },
+  {
+   "name": "Count words, most frequent first",
+   "command": "sort words | uniq -c | sort -rn",
+   "locale": "en_US.UTF-8",
+   "gnu": {
+    "tool": "gnu",
+    "wall": 6.026159341000039,
+    "fastest": 5.995159866999984,
+    "slowest": 6.054588647999992,
+    "cpu": 15.249932000000001,
+    "memory": 1042259968
+   },
+   "bsort": {
+    "tool": "bsort",
+    "wall": 0.6675656840000102,
+    "fastest": 0.6539447060000043,
+    "slowest": 0.7485276300000123,
+    "cpu": 2.387176,
+    "memory": 289611776
+   }
+  },
+  {
+   "name": "200 runs on three lines",
+   "command": "sort tiny",
+   "locale": "en_US.UTF-8",
+   "gnu": {
+    "tool": "gnu",
+    "wall": 0.19500623200002565,
+    "fastest": 0.19205885100001296,
+    "slowest": 0.1976581069999952,
+    "cpu": 0.192161,
+    "memory": 19746816
+   },
+   "bsort": {
+    "tool": "bsort",
+    "wall": 0.1731115549999913,
+    "fastest": 0.1722414330000106,
+    "slowest": 0.17806233800001792,
+    "cpu": 0.171143,
+    "memory": 19746816
+   }
+  }
+ ]
+}

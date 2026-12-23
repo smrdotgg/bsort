@@ -1,6 +1,6 @@
 # bsort
 
-GNU `sort`, rewritten from scratch in [Blood](https://blood-lang.org). Same options, same output, 5 to 18 times faster.
+GNU `sort`, rewritten from scratch in [Blood](https://blood-lang.org). Same options, same output, 5 to 18 times faster on Linux.
 
 ## Install
 
@@ -27,25 +27,44 @@ alias sort=bsort
 
 ## Benchmarks
 
-Seconds to sort, against GNU sort 9.4 on a 4-core x64 machine. Less is better.
+Seconds to sort 1 to 10 million lines on 4 x64 cores, against GNU sort 9.4. Shorter is better.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="bench/results/chart-dark.svg">
-  <img alt="Bar chart of the seconds GNU sort and bsort take for eleven tasks. The table below has the ratios." src="bench/results/chart-light.svg">
+  <img alt="Bar chart of the seconds GNU sort and bsort take for eleven tasks. bsort is 4.6 to 17.8 times faster, as in the table below." src="bench/results/chart-light.svg">
 </picture>
 
 How many times faster than GNU sort, on three machines:
 
 <!-- results: bench/report.py -->
-
+| | Options | Locale | linux-x64 | linux-arm64 | macos-arm64 |
+|---|---|---|---:|---:|---:|
+| Whole lines |  | C | 6.2× | 8.2× | 7.8× |
+| Whole lines |  | en_US | 12.6× | 16.1× | 67.4× |
+| Whole lines, one thread | `--parallel=1` | C | 5.3× | 5.1× | 5.6× |
+| Whole lines, 100 MB of memory | `-S 100M` | C | 4.7× | 6.2× | 6.1× |
+| Words with many repeats |  | C | 5.7× | 9.0× | 9.3× |
+| Words with many repeats |  | en_US | 9.6× | 11.0× | 29.1× |
+| Unique words | `-u` | en_US | 11.5× | 12.7× | 31.1× |
+| Numbers | `-n` | C | 8.0× | 11.0× | 7.3× |
+| Numbers | `-n` | en_US | 8.1× | 11.3× | 8.7× |
+| File sizes | `-h` | C | 7.9× | 10.2× | 11.3× |
+| Version numbers | `-V` | C | 4.6× | 4.9× | 7.3× |
+| Table by city, then amount | `-t $'\t' -k3,3 -k4,4nr` | C | 9.2× | 7.7× | 11.3× |
+| Table by city, then amount | `-t $'\t' -k3,3 -k4,4nr` | en_US | 10.7× | 9.2× | 19.5× |
+| Log by status, size, client | `-k7,7n -k8,8nr -k1,1` | en_US | 17.8× | 14.1× | 22.8× |
+| Count words, most frequent first | `sort \| uniq -c \| sort -rn` | en_US | 8.4× | 9.0× | 14.8× |
+| 200 runs on three lines |  | en_US | 1.2× | 1.1× | 1.3× |
 <!-- end of results -->
 
-MACHINES
+These are medians of five runs on GitHub's runners, which other people's jobs share: an Intel Xeon 6975P-C and a Neoverse N2 with 4 cores each, and an Apple M1 with 3. On Linux, runs of the same thing were nearly always within 10% of each other. The Mac was noisier: some runs took twice as long as others. Its `en_US` numbers are that high because text comparison in Apple's C library is slow. Both programs use all cores unless noted, print to `/dev/null`, and read files the system has cached. bsort needs a quarter to two thirds of the memory GNU sort does, except where that is capped or the input is tiny. The [full results](bench/results) have times, CPU use and memory.
+
+On small inputs there is nothing to win: either takes about a millisecond.
 
 To run them yourself, on your machine or on GitHub's:
 
 ```sh
-bench/bench.py ./bsort        # a few minutes and 1 GB of disk
+bench/bench.py ./bsort        # ten minutes and 1 GB of disk
 gh workflow run Benchmark     # in a fork
 ```
 
@@ -56,20 +75,20 @@ Every option of GNU sort 9.4 works, and the output is the same byte for byte, er
 Every push is tested on Linux x64, Linux arm64 and macOS:
 
 - the sort tests of GNU coreutils 9.4, on Linux: 23 pass. The other one needs a locale that Ubuntu doesn't have, and GNU sort skips it as well
-- tens of thousands of random command lines and inputs, whose output has to equal GNU sort's
+- tens of thousands of random command lines and inputs, whose output has to equal GNU sort's, in 20 locales on Linux and 3 on macOS
 - 492 command lines that go wrong or look odd, on Linux, where messages have to be equal too
 
 What differs:
 
 - `--version` says bsort, and messages are in English whatever the locale.
 - When a program given to `--compress-program` fails, bsort says so. GNU sort can stop without a word.
-- On macOS, `strcoll` puts some texts with tabs in an order that goes around in circles, so there is no right one to match. GNU sort also gives up on text that isn't valid UTF-8 there, which bsort sorts.
+- On macOS, texts that differ only in tabs at the end can come out in another order when they also have accents or letters like `ß`. The C library puts some of those in circles, so there isn't always a right order to match. GNU sort also gives up there on text that isn't valid UTF-8, which bsort sorts.
 
 ## How it works
 
 - Every line gets eight bytes that order like the start of its key: text, a number or a version. Lines are split into 259 buckets by those, then into more by the next eight, until few enough are left to compare. Most lines are never looked at twice.
-- For text in a locale, those bytes are one code per letter, made from the weights in the C library's own tables. Full collation keys, on which GNU sort spends most of its time, are left for lines that tie.
-- Fields and line ends are found 32 bytes at a time.
+- For text in a locale, those bytes are one code per letter, made from the weights in the C library's own tables. GNU sort has the C library compare whole texts every time; here only lines that tie need that much.
+- Fields and line ends are found 64 bytes at a time.
 - All cores split, sort and write at once. Inputs beyond the memory limit are sorted in pieces, written to temporary files and merged.
 
 ## Build

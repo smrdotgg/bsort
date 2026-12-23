@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="562" viewBox="0 0 860 562" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" role="img" aria-label="Seconds that GNU sort and bsort take, for 11 tasks">
+<rect width="860" height="562" fill="#ffffff"/>
+<rect x="312" y="19" width="12" height="12" rx="3" fill="#b3b3b3"/>
+<text x="330" y="30" fill="#191919" font-size="13" >GNU sort</text>
+<rect x="408" y="19" width="12" height="12" rx="3" fill="#257de0"/>
+<text x="426" y="30" fill="#191919" font-size="13" >bsort</text>
+<text x="852" y="30" fill="#666666" font-size="13" text-anchor="end">Faster</text>
+<text x="8" y="67" fill="#191919" font-size="14" font-weight="600">Whole lines</text>
+<text x="8" y="84" fill="#666666" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">sort · en_US</text>
+<path d="M312 56h167.9a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-167.9z" fill="#b3b3b3"/>
+<text x="489.9" y="66.5" fill="#666666" font-size="11.5" >2.86 s</text>
+<path d="M312 71h9.7a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-9.7z" fill="#257de0"/>
+<text x="331.7" y="81.5" fill="#666666" font-size="11.5" >0.23 s</text>
+<text x="852" y="76" fill="#191919" font-size="16" font-weight="600" text-anchor="end">12.6×</text>
+<text x="8" y="113" fill="#191919" font-size="14" font-weight="600">Whole lines</text>
+<text x="8" y="130" fill="#666666" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">sort</text>
+<path d="M312 102h72.9a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-72.9z" fill="#b3b3b3"/>
+<text x="394.9" y="112.5" fill="#666666" font-size="11.5" >1.28 s</text>
+<path d="M312 117h8.3a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-8.3z" fill="#257de0"/>
+<text x="330.3" y="127.5" fill="#666666" font-size="11.5" >0.21 s</text>
+<text x="852" y="122" fill="#191919" font-size="16" font-weight="600" text-anchor="end">6.2×</text>
+<text x="8" y="159" fill="#191919" font-size="14" font-weight="600">Words with many repeats</text>
+<text x="8" y="176" fill="#666666" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">sort · en_US</text>
+<path d="M312 148h299.3a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-299.3z" fill="#b3b3b3"/>
+<text x="621.3" y="158.5" fill="#666666" font-size="11.5" >5.05 s</text>
+<path d="M312 163h27.6a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-27.6z" fill="#257de0"/>
+<text x="349.6" y="173.5" fill="#666666" font-size="11.5" >0.53 s</text>
+<text x="852" y="168" fill="#191919" font-size="16" font-weight="600" text-anchor="end">9.6×</text>
+<text x="8" y="205" fill="#191919" font-size="14" font-weight="600">Unique words</text>
+<text x="8" y="222" fill="#666666" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">sort -u · en_US</text>
+<path d="M312 194h314.5a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-314.5z" fill="#b3b3b3"/>
+<text x="636.5" y="204.5" fill="#666666" font-size="11.5" >5.31 s</text>
+<path d="M312 209h23.6a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-23.6z" fill="#257de0"/>
+<text x="345.6" y="219.5" fill="#666666" font-size="11.5" >0.46 s</text>
+<text x="852" y="214" fill="#191919" font-size="16" font-weight="600" text-anchor="end">11.5×</text>
+<text x="8" y="251" fill="#191919" font-size="14" font-weight="600">Numbers</text>
+<text x="8" y="268" fill="#666666" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">sort -n · en_US</text>
+<path d="M312 240h144.7a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-144.7z" fill="#b3b3b3"/>
+<text x="466.7" y="250.5" fill="#666666" font-size="11.5" >2.48 s</text>
+<path d="M312 255h14.3a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-14.3z" fill="#257de0"/>
+<text x="336.3" y="265.5" fill="#666666" font-size="11.5" >0.30 s</text>
+<text x="852" y="260" fill="#191919" font-size="16" font-weight="600" text-anchor="end">8.1×</text>
+<text x="8" y="297" fill="#191919" font-size="14" font-weight="600">File sizes</text>
+<text x="8" y="314" fill="#666666" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">sort -h</text>
+<path d="M312 286h67.4a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-67.4z" fill="#b3b3b3"/>
+<text x="389.4" y="296.5" fill="#666666" font-size="11.5" >1.19 s</text>
+<path d="M312 301h5.0a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-5.0z" fill="#257de0"/>
+<text x="327.0" y="311.5" fill="#666666" font-size="11.5" >0.15 s</text>
+<text x="852" y="306" fill="#191919" font-size="16" font-weight="600" text-anchor="end">7.9×</text>
+<text x="8" y="343" fill="#191919" font-size="14" font-weight="600">Version numbers</text>
+<text x="8" y="360" fill="#666666" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">sort -V</text>
+<path d="M312 332h45.5a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-45.5z" fill="#b3b3b3"/>
+<text x="367.5" y="342.5" fill="#666666" font-size="11.5" >0.83 s</text>
+<path d="M312 347h6.8a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-6.8z" fill="#257de0"/>
+<text x="328.8" y="357.5" fill="#666666" font-size="11.5" >0.18 s</text>
+<text x="852" y="352" fill="#191919" font-size="16" font-weight="600" text-anchor="end">4.6×</text>
+<text x="8" y="389" fill="#191919" font-size="14" font-weight="600">Table by city, then amount</text>
+<text x="8" y="406" fill="#666666" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">sort -t $&#x27;\t&#x27; -k3,3 -k4,4nr · en_US</text>
+<path d="M312 378h236.8a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-236.8z" fill="#b3b3b3"/>
+<text x="558.8" y="388.5" fill="#666666" font-size="11.5" >4.01 s</text>
+<path d="M312 393h18.6a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-18.6z" fill="#257de0"/>
+<text x="340.6" y="403.5" fill="#666666" font-size="11.5" >0.38 s</text>
+<text x="852" y="398" fill="#191919" font-size="16" font-weight="600" text-anchor="end">10.7×</text>
+<text x="8" y="435" fill="#191919" font-size="14" font-weight="600">Log by status, size, client</text>
+<text x="8" y="452" fill="#666666" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">sort -k7,7n -k8,8nr -k1,1 · en_US</text>
+<path d="M312 424h412.0a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-412.0z" fill="#b3b3b3"/>
+<text x="734.0" y="434.5" fill="#666666" font-size="11.5" >6.93 s</text>
+<path d="M312 439h19.4a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-19.4z" fill="#257de0"/>
+<text x="341.4" y="449.5" fill="#666666" font-size="11.5" >0.39 s</text>
+<text x="852" y="444" fill="#191919" font-size="16" font-weight="600" text-anchor="end">17.8×</text>
+<text x="8" y="481" fill="#191919" font-size="14" font-weight="600">Count words, most frequent first</text>
+<text x="8" y="498" fill="#666666" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">sort | uniq -c | sort -rn · en_US</text>
+<path d="M312 470h310.6a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-310.6z" fill="#b3b3b3"/>
+<text x="632.6" y="480.5" fill="#666666" font-size="11.5" >5.24 s</text>
+<path d="M312 485h33.3a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-33.3z" fill="#257de0"/>
+<text x="355.3" y="495.5" fill="#666666" font-size="11.5" >0.62 s</text>
+<text x="852" y="490" fill="#191919" font-size="16" font-weight="600" text-anchor="end">8.4×</text>
+<text x="8" y="527" fill="#191919" font-size="14" font-weight="600">Whole lines, 100 MB of memory</text>
+<text x="8" y="544" fill="#666666" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace">sort -S 100M</text>
+<path d="M312 516h75.0a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-75.0z" fill="#b3b3b3"/>
+<text x="397.0" y="526.5" fill="#666666" font-size="11.5" >1.32 s</text>
+<path d="M312 531h13.0a4 4 0 0 1 4 4v5a4 4 0 0 1 -4 4h-13.0z" fill="#257de0"/>
+<text x="335.0" y="541.5" fill="#666666" font-size="11.5" >0.28 s</text>
+<text x="852" y="536" fill="#191919" font-size="16" font-weight="600" text-anchor="end">4.7×</text>
+<line x1="311.5" x2="311.5" y1="48" y2="552" stroke="#e6e6e6"/>
+</svg>

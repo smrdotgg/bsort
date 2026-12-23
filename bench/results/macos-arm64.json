@@ -1,0 +1,350 @@
+{
+ "machine": {
+  "cpu": "Apple M1 (Virtual)",
+  "cores": 3,
+  "memory": 7516192768,
+  "system": "Darwin 24.6.0",
+  "gnu": "sort (GNU coreutils) 9.12",
+  "bsort": "bsort 0.1.0"
+ },
+ "scale": 1.0,
+ "runs": 5,
+ "cases": [
+  {
+   "name": "Whole lines",
+   "command": "sort text",
+   "locale": "C",
+   "gnu": {
+    "tool": "gnu",
+    "wall": 2.1933157910000034,
+    "fastest": 2.151097875000005,
+    "slowest": 2.3206563339999917,
+    "cpu": 3.571795,
+    "memory": 576864256
+   },
+   "bsort": {
+    "tool": "bsort",
+    "wall": 0.28101241699999946,
+    "fastest": 0.25600779200000545,
+    "slowest": 0.3351182499999936,
+    "cpu": 0.7032579999999999,
+    "memory": 277184512
+   }
+  },
+  {
+   "name": "Whole lines",
+   "command": "sort text",
+   "locale": "en_US.UTF-8",
+   "gnu": {
+    "tool": "gnu",
+    "wall": 22.238240416999986,
+    "fastest": 21.24912549999999,
+    "slowest": 24.339445124999997,
+    "cpu": 44.696752999999994,
+    "memory": 577634304
+   },
+   "bsort": {
+    "tool": "bsort",
+    "wall": 0.33007295800001657,
+    "fastest": 0.3089021670000136,
+    "slowest": 0.5260860420000029,
+    "cpu": 0.8326229999999999,
+    "memory": 278659072
+   }
+  },
+  {
+   "name": "Whole lines, one thread",
+   "command": "sort --parallel=1 text",
+   "locale": "C",
+   "gnu": {
+    "tool": "gnu",
+    "wall": 3.573644042000012,
+    "fastest": 3.32440329100001,
+    "slowest": 3.7157989169999723,
+    "cpu": 3.562604,
+    "memory": 416677888
+   },
+   "bsort": {
+    "tool": "bsort",
+    "wall": 0.6412505829999873,
+    "fastest": 0.6331374999999753,
+    "slowest": 0.7063316250000184,
+    "cpu": 0.6956749999999999,
+    "memory": 263045120
+   }
+  },
+  {
+   "name": "Whole lines, 100 MB of memory",
+   "command": "sort -S 100M text",
+   "locale": "C",
+   "gnu": {
+    "tool": "gnu",
+    "wall": 2.754129583000008,
+    "fastest": 2.553966459000037,
+    "slowest": 3.5522926670000174,
+    "cpu": 3.9681379999999997,
+    "memory": 197214208
+   },
+   "bsort": {
+    "tool": "bsort",
+    "wall": 0.44897733299995934,
+    "fastest": 0.42249341599995205,
+    "slowest": 0.6351110409999592,
+    "cpu": 1.119548,
+    "memory": 177766400
+   }
+  },
+  {
+   "name": "Words with many repeats",
+   "command": "sort words",
+   "locale": "C",
+   "gnu": {
+    "tool": "gnu",
+    "wall": 3.4207592079999927,
+    "fastest": 3.2329102919999855,
+    "slowest": 3.4960960419999765,
+    "cpu": 6.004176,
+    "memory": 880590848
+   },
+   "bsort": {
+    "tool": "bsort",
+    "wall": 0.36627145899996094,
+    "fastest": 0.3447052079999935,
+    "slowest": 0.43959770800000797,
+    "cpu": 0.978234,
+    "memory": 260505600
+   }
+  },
+  {
+   "name": "Words with many repeats",
+   "command": "sort words",
+   "locale": "en_US.UTF-8",
+   "gnu": {
+    "tool": "gnu",
+    "wall": 23.556569041000046,
+    "fastest": 22.61706250000003,
+    "slowest": 26.872079334000034,
+    "cpu": 46.239829,
+    "memory": 880918528
+   },
+   "bsort": {
+    "tool": "bsort",
+    "wall": 0.8094019170000024,
+    "fastest": 0.6121159999999577,
+    "slowest": 0.8748839170000338,
+    "cpu": 2.224933,
+    "memory": 282853376
+   }
+  },
+  {
+   "name": "Unique words",
+   "command": "sort -u words",
+   "locale": "en_US.UTF-8",
+   "gnu": {
+    "tool": "gnu",
+    "wall": 22.112870833000102,
+    "fastest": 19.648685333999993,
+    "slowest": 22.967984832999946,
+    "cpu": 44.141175000000004,
+    "memory": 880885760
+   },
+   "bsort": {
+    "tool": "bsort",
+    "wall": 0.7121137089999365,
+    "fastest": 0.5597437079999281,
+    "slowest": 0.8473281670000006,
+    "cpu": 1.8426559999999998,
+    "memory": 277233664
+   }
+  },
+  {
+   "name": "Numbers",
+   "command": "sort -n ints",
+   "locale": "C",
+   "gnu": {
+    "tool": "gnu",
+    "wall": 4.004294084000094,
+    "fastest": 3.8348728749999736,
+    "slowest": 5.711238125000023,
+    "cpu": 7.774088000000001,
+    "memory": 724860928
+   },
+   "bsort": {
+    "tool": "bsort",
+    "wall": 0.5452165830000695,
+    "fastest": 0.3802992500000073,
+    "slowest": 0.6668361659999391,
+    "cpu": 1.159908,
+    "memory": 225935360
+   }
+  },
+  {
+   "name": "Numbers",
+   "command": "sort -n ints",
+   "locale": "en_US.UTF-8",
+   "gnu": {
+    "tool": "gnu",
+    "wall": 4.713236916000028,
+    "fastest": 3.9127004999999144,
+    "slowest": 5.800437916999954,
+    "cpu": 8.463404,
+    "memory": 725106688
+   },
+   "bsort": {
+    "tool": "bsort",
+    "wall": 0.5406302499999356,
+    "fastest": 0.39923895799995535,
+    "slowest": 0.670539749999989,
+    "cpu": 1.217882,
+    "memory": 225525760
+   }
+  },
+  {
+   "name": "File sizes",
+   "command": "sort -h sizes",
+   "locale": "C",
+   "gnu": {
+    "tool": "gnu",
+    "wall": 2.2885986670000875,
+    "fastest": 2.196546167000065,
+    "slowest": 2.3036313329999984,
+    "cpu": 4.416786,
+    "memory": 373047296
+   },
+   "bsort": {
+    "tool": "bsort",
+    "wall": 0.20168770800000857,
+    "fastest": 0.18579191700007414,
+    "slowest": 0.2472605420000491,
+    "cpu": 0.5384239999999999,
+    "memory": 125829120
+   }
+  },
+  {
+   "name": "Version numbers",
+   "command": "sort -V versions",
+   "locale": "C",
+   "gnu": {
+    "tool": "gnu",
+    "wall": 1.352516874999992,
+    "fastest": 1.298422458999994,
+    "slowest": 1.489121583000042,
+    "cpu": 2.541757,
+    "memory": 106151936
+   },
+   "bsort": {
+    "tool": "bsort",
+    "wall": 0.18500879199996234,
+    "fastest": 0.1696673330000067,
+    "slowest": 0.2228237500000887,
+    "cpu": 0.526466,
+    "memory": 48726016
+   }
+  },
+  {
+   "name": "Table by city, then amount",
+   "command": "sort -t $'\\t' -k3,3 -k4,4nr table",
+   "locale": "C",
+   "gnu": {
+    "tool": "gnu",
+    "wall": 4.478411208000011,
+    "fastest": 4.300206874999958,
+    "slowest": 5.010868082999991,
+    "cpu": 8.238114000000001,
+    "memory": 496123904
+   },
+   "bsort": {
+    "tool": "bsort",
+    "wall": 0.3975767499999847,
+    "fastest": 0.3623493329999974,
+    "slowest": 0.44444595799996023,
+    "cpu": 1.1427019999999999,
+    "memory": 259506176
+   }
+  },
+  {
+   "name": "Table by city, then amount",
+   "command": "sort -t $'\\t' -k3,3 -k4,4nr table",
+   "locale": "en_US.UTF-8",
+   "gnu": {
+    "tool": "gnu",
+    "wall": 8.860665167000093,
+    "fastest": 8.267568457999914,
+    "slowest": 9.302014999999983,
+    "cpu": 16.646654,
+    "memory": 496582656
+   },
+   "bsort": {
+    "tool": "bsort",
+    "wall": 0.4555283749999717,
+    "fastest": 0.3784317500000043,
+    "slowest": 1.0182274169999346,
+    "cpu": 1.161764,
+    "memory": 259112960
+   }
+  },
+  {
+   "name": "Log by status, size, client",
+   "command": "sort -k7,7n -k8,8nr -k1,1 log",
+   "locale": "en_US.UTF-8",
+   "gnu": {
+    "tool": "gnu",
+    "wall": 10.216629667000007,
+    "fastest": 10.079811291000055,
+    "slowest": 10.266285374999939,
+    "cpu": 19.656108,
+    "memory": 484196352
+   },
+   "bsort": {
+    "tool": "bsort",
+    "wall": 0.44731254100008755,
+    "fastest": 0.40171812500000215,
+    "slowest": 0.49790250000000924,
+    "cpu": 0.925937,
+    "memory": 360022016
+   }
+  },
+  {
+   "name": "Count words, most frequent first",
+   "command": "sort words | uniq -c | sort -rn",
+   "locale": "en_US.UTF-8",
+   "gnu": {
+    "tool": "gnu",
+    "wall": 18.942015250000054,
+    "fastest": 17.35080020800001,
+    "slowest": 21.391667749999897,
+    "cpu": 38.404298999999995,
+    "memory": 880951296
+   },
+   "bsort": {
+    "tool": "bsort",
+    "wall": 1.280831457999966,
+    "fastest": 1.0441422090000287,
+    "slowest": 1.3780814169999758,
+    "cpu": 3.122862,
+    "memory": 279429120
+   }
+  },
+  {
+   "name": "200 runs on three lines",
+   "command": "sort tiny",
+   "locale": "en_US.UTF-8",
+   "gnu": {
+    "tool": "gnu",
+    "wall": 0.669652874999997,
+    "fastest": 0.6387522080000281,
+    "slowest": 0.7221390000000838,
+    "cpu": 0.6172169999999999,
+    "memory": 2097152
+   },
+   "bsort": {
+    "tool": "bsort",
+    "wall": 0.5291042500000458,
+    "fastest": 0.5142473750000818,
+    "slowest": 0.5577030829999785,
+    "cpu": 0.478726,
+    "memory": 2375680
+   }
+  }
+ ]
+}
