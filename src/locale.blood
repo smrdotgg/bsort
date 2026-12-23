@@ -41,6 +41,10 @@ pub struct Locale {
     pub hard: bool
     /// What makes the keys. Without them, `strxfrm` does.
     pub tables: Option<bsort.collate.Tables>
+    /// `strxfrm` has nothing for some characters that `strcoll` tells apart, as on macOS.
+    pub gappy: bool
+    /// The bytes that have a weight of their own there.
+    pub weighty: [bool; 256]
     pub collate_name: str
     pub utf8: bool
     /// The environment asks for a locale that isn't there.
@@ -72,6 +76,8 @@ pub fn Locale.c() -> Locale {
         collates: false,
         hard: false,
         tables: .None,
+        gappy: false,
+        weighty: [false; 256],
         collate_name: "C",
         utf8: false,
         missing: false,
@@ -137,6 +143,14 @@ pub fn Locale.from_env() -> Locale needs { C, bsort.collate.Raw } {
     loc.collates = !is_bytewise(collate)
     loc.hard = collate != "C" && collate != "POSIX"
     if loc.collates { loc.tables = bsort.collate.Tables.load() }
+    loc.gappy = loc.collates && std.os.macos()
+    if loc.gappy {
+        let end: u64 = if loc.utf8 { 128 } else { 256 }
+        for i in 1..end {
+            let one: [u8; 2] = [i.to_u8(), 0]
+            loc.weighty[i] = has_weight(one)
+        }
+    }
     loc.collate_name = collate
     for i in 0..12 {
         let name = bytes_of(C.nl_langinfo(n.month + i.to_i32()))
@@ -160,6 +174,67 @@ priv fn push_segment(text: [u8], len: u64, mut out: std.bytes.Bytes) needs { C }
         let _ = C.strxfrm(mut out.slice_mut(at, at + need + 1), text, std.ffi.CSize.from_u64(need + 1))
     }
     out.truncate(at + need)
+}
+
+/// Whether `strxfrm` has anything to say about a character, given with a NUL after it.
+priv fn has_weight(text: [u8]) -> bool needs { C } {
+    let none: [u8; 1] = [0]
+    C.strxfrm(mut none, text, std.ffi.CSize.from_u64(0)).to_u64() != 0
+}
+
+/// Where the first character without a weight is, or the end.
+priv fn Locale.first_gap(l: Locale, d: [u8]) -> u64 needs { C } {
+    let i: u64 = 0
+    while i < d.len() {
+        if d[i] < 0x80 || !l.utf8 {
+            if !l.weighty[d[i].to_u64()] { return i }
+            i += 1
+            continue
+        }
+        let n = match try { std.bytes.decode_utf8_at(d, i)? } {
+            .Ok(x) => x.len
+            .Err(_) => return i
+        }
+        let one: [u8; 5] = [0; 5]
+        for j in 0..n { one[j] = d[i + j] }
+        if !has_weight(one) { return i }
+        i += n
+    }
+    i
+}
+
+/// Appends bytes that order `text` the way `strcoll` does even where `strxfrm` has gaps.
+///
+/// macOS compares two texts by code point once it meets a character without a weight, and never
+/// calls different texts equal. No order can agree with that everywhere, since it goes around in
+/// circles. This one does wherever the texts are the same up to that character: it puts the
+/// character after all others and goes on by code point.
+pub fn Locale.push_order(l: Locale, text: [u8], mut scratch: std.bytes.Bytes, mut out: std.bytes.Bytes) needs { C } {
+    if !l.gappy { return push_key(text, mut scratch, mut out) }
+    let n = text.len()
+    let from: u64 = 0
+    loop {
+        let to = std.bytes.find_byte(text, from, n, 0)
+        let gap = from + l.first_gap(text[from..to])
+        if gap > from {
+            let at = out.len()
+            scratch.clear()
+            scratch.push_bytes(text[from..gap])
+            scratch.push_byte(0)
+            push_segment(scratch.view_of(), gap - from, mut out)
+            // Levels are separated by dots. Only the first one matters if more text follows.
+            if gap < to { out.truncate(std.bytes.find_byte(out.view_of(), at, out.len(), '.')) }
+        }
+        if gap < to {
+            out.push_byte(0xFF)
+            out.push_bytes(text[gap..to])
+        }
+        out.push_byte(1)
+        out.push_bytes(text[from..to])
+        if to == n { break }
+        out.push_byte(0)
+        from = to + 1
+    }
 }
 
 /// Appends the collation key of `text`: bytes that order the way `strcoll` orders the text.

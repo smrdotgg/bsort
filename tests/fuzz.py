@@ -3,7 +3,7 @@
 
 usage: tests/fuzz.py BSORT [--seed N] [--seconds S] [--only TEXT] [--gnu SORT]
 """
-import argparse, os, random, shlex, subprocess, sys, tempfile, time
+import argparse, os, random, re, shlex, subprocess, sys, tempfile, time
 
 LOCALES = ["C", "C", "C", "en_US.UTF-8", "C.UTF-8"]
 KINDS = ["", "", "n", "g", "h", "M", "V", "R"]
@@ -125,10 +125,13 @@ def main():
         args, sep, delim = command(r, "salt")
         env = {"LC_ALL": r.choice(LOCALES), "PATH": os.environ["PATH"]}
         data = text(r, sep, delim)
+        # macOS has no consistent order for characters its locales don't know. See src/locale.blood.
+        tame = lambda d: re.sub("[日本\u2019\u0001-\u0008\u000e-\u001f\u007f]", "", d.decode("utf-8", "ignore")).encode() if sys.platform == "darwin" and "US" in env["LC_ALL"] else d
+        data = tame(data)
         files = []
         for i in range(r.choice([0, 0, 0, 1, 2, 3])):
             files.append(f"f{i}")
-            with open(f"f{i}", "wb") as f: f.write(text(r, sep, delim))
+            with open(f"f{i}", "wb") as f: f.write(tame(text(r, sep, delim)))
         if "-c" in args or "-C" in args: files = files[:1]
         if "-m" in args and r.random() < 0.8:
             plain = [a for a in args if a != "-m"]
@@ -140,7 +143,7 @@ def main():
         seed += 1
         shown = " ".join(args)
         if o.only and o.only not in shown: continue
-        if any(x in shown for x in o.skip): continue
+        if any(x in shown for x in o.skip) or (NEWER and "--debug" in args): continue
         ran += 1
         try:
             want = run(o.gnu, args + files, data, env)

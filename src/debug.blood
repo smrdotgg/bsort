@@ -135,15 +135,15 @@ priv fn push_mark(at: u64, width: u64, mut out: std.bytes.Bytes) {
 /// The part of the line that decides how the key compares.
 priv fn compared(p: bsort.key.Plan, k: bsort.key.Key, d: [u8]) -> (u64, u64) {
     let n = d.len()
-    let from = bsort.key.key_start(p, k, d, 0, n)
     let to = bsort.key.key_end(p, k, d, 0, n)
-    if k.from_blanks && k.from_field == 0 && k.from_char == 0 && (k.kind == .Text || k.kind == .Version || k.kind == .Random) {
-        // Blanks are skipped no further than the key's end.
-        return (bsort.key.skip_blanks(p, d, 0, to), to)
-    }
+    let is_text = k.kind == .Text || k.kind == .Version || k.kind == .Random
+    // For a first field without its blanks, those are skipped no further than the key's end.
+    let is_first = k.from_blanks && k.from_field == 0 && k.from_char == 0
+    let from = if is_first { 0 } else { bsort.key.key_start(p, k, d, 0, n) }
+    if is_first && is_text { from = bsort.key.skip_blanks(p, d, 0, to) }
     if to < from {
         // Nothing to compare. GNU still marks the first non-blank for keys that skip blanks.
-        let at = if k.kind == .Text || k.kind == .Version || k.kind == .Random { from } else { bsort.key.skip_blanks(p, d, from, n) }
+        let at = if is_text { from } else { bsort.key.skip_blanks(p, d, from, n) }
         return (at, at)
     }
     match k.kind {

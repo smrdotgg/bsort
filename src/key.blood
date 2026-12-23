@@ -200,11 +200,11 @@ priv fn push_text(p: Plan, text: [u8], closed: bool, mut s: Scratch, mut out: st
         return
     }
     if !closed {
-        bsort.locale.push_key(text, mut s.cstr, mut out)
+        p.locale.push_order(text, mut s.cstr, mut out)
         return
     }
     s.key.clear()
-    bsort.locale.push_key(text, mut s.cstr, mut s.key)
+    p.locale.push_order(text, mut s.cstr, mut s.key)
     push_closed(s.key.view_of(), mut out)
 }
 
