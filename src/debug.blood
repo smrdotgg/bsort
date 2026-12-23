@@ -157,7 +157,7 @@ priv fn compared(p: bsort.key.Plan, k: bsort.key.Key, d: [u8], n: u64) -> (u64, 
         }
         .General => {
             let at = bsort.key.skip_blanks(p, d, from, to)
-            (at, bsort.float.end_of(d, at, to, p.locale.punct.point))
+            (at, bsort.float.end_of(d, at, to, p.locale))
         }
         .Numeric | .Human => {
             let at = bsort.key.skip_blanks(p, d, from, to)

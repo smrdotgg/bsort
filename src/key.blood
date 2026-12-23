@@ -320,7 +320,7 @@ priv fn push_number(p: Plan, k: Key, d: [u8], start: u64, end: u64, mut out: std
             out.push_byte(bsort.number.unit_byte(d, at, end, p.locale.punct, k.fold))
             bsort.number.encode(d, at, end, p.locale.punct, mut out)
         }
-        .General => bsort.float.encode(d, start, end, p.locale.punct.point, mut out)
+        .General => bsort.float.encode(d, start, end, p.locale, mut out)
         _ => out.push_byte(month_of(p, d, start, end).0)
     }
 }

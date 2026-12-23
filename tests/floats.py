@@ -36,7 +36,7 @@ def main():
     a.add_argument("--seed", type=int, default=int(time.time()))
     o = a.parse_args()
     r = random.Random(o.seed)
-    end, lines, runs = time.time() + o.seconds, 0, 0
+    end, lines, ran = time.time() + o.seconds, 0, 0
     env = {**os.environ, "LC_ALL": "C"}
     while time.time() < end:
         text = []
@@ -45,13 +45,15 @@ def main():
             text += [r.choice(["", "", "-"]) + y for y in {x, x[:-1], x + "1", x.replace("e", "E"), x[:18] + x[-5:]}]
         data = "\n".join(text).encode() + b"\n"
         for options in (["-g", "-s"], ["-g", "-u"]):
-            want, got = (subprocess.run([t] + options, input=data, env=env, capture_output=True).stdout for t in (o.gnu, o.bsort))
+            runs = [subprocess.run([t] + options, input=data, env=env, capture_output=True) for t in (o.gnu, o.bsort)]
+            want, got = [x.stdout for x in runs]
             if want != got:
                 w, g = want.split(b"\n"), got.split(b"\n")
                 i = next(i for i in range(max(len(w), len(g))) if w[i:i + 1] != g[i:i + 1])
                 open("floats.in", "wb").write(data)
-                sys.exit(f"seed {o.seed}, run {runs}, {options}: line {i + 1} of floats.in's output\n gnu   {w[i - 1:i + 2]}\n bsort {g[i - 1:i + 2]}")
-        runs += 1
+                sys.exit(f"seed {o.seed}, run {ran}, {options}: line {i + 1} of floats.in's output\n"
+                         f" gnu   {runs[0].returncode} {runs[0].stderr} {w[max(i - 1, 0):i + 2]}\n bsort {runs[1].returncode} {runs[1].stderr} {g[max(i - 1, 0):i + 2]}")
+        ran += 1
         lines += len(text)
     print(f"{lines} numbers, 0 differ")
 

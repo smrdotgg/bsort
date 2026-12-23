@@ -6,6 +6,7 @@ pub shareable extern service C {
     fn nl_langinfo(item: i32) -> Option<std.ffi.CStr> = "nl_langinfo";
     fn strerror(code: i32) -> Option<std.ffi.CStr> = "strerror";
     fn strxfrm(@ptr mut out: [u8], @ptr text: [u8], room: std.ffi.CSize) -> std.ffi.CSize = "strxfrm";
+    fn isspace(c: i32) -> i32 = "isspace";
     fn isblank(c: i32) -> i32 = "isblank";
     fn isprint(c: i32) -> i32 = "isprint";
     fn isalnum(c: i32) -> i32 = "isalnum";
@@ -30,6 +31,8 @@ priv fn codes() -> Codes {
 /// Byte classes, indexed by byte.
 pub struct Classes {
     pub blank: [bool; 256]
+    /// What can come before a floating-point number.
+    pub space: [bool; 256]
     pub print: [bool; 256]
     pub alnum: [bool; 256]
     pub upper: [u8; 256]
@@ -69,11 +72,12 @@ const C_MONTHS: [str; 12] = [
 
 /// The `C` locale, without asking the C library.
 pub fn Locale.c() -> Locale {
-    let c = Classes { blank: [false; 256], print: [false; 256], alnum: [false; 256], upper: [0; 256], common_blanks: true }
+    let c = Classes { blank: [false; 256], space: [false; 256], print: [false; 256], alnum: [false; 256], upper: [0; 256], common_blanks: true }
     for i in 0..256 {
         let b = i.to_u8()
         let lower = b >= 'a' && b <= 'z'
         c.blank[i] = b == ' ' || b == '\t'
+        c.space[i] = b == ' ' || (b >= '\t' && b <= '\r')
         c.print[i] = b >= ' ' && b <= '~'
         c.alnum[i] = lower || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
         c.upper[i] = if lower { b - 32 } else { b }
@@ -141,6 +145,7 @@ pub fn Locale.from_env() -> Locale needs { C, bsort.collate.Raw } {
         for i in 0..256 {
             let c = i.to_i32()
             loc.classes.blank[i] = C.isblank(c) != 0
+            loc.classes.space[i] = C.isspace(c) != 0
             loc.classes.print[i] = C.isprint(c) != 0
             loc.classes.alnum[i] = C.isalnum(c) != 0
             loc.classes.upper[i] = C.toupper(c).to_u8()
