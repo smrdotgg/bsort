@@ -213,8 +213,9 @@ priv fn has_weight(text: [u8]) -> bool needs { C } {
 /// levels tie, it compares just those, by code point. And the end of a text counts as the least
 /// weight there is, over and over, so tabs at the end only matter on the last level.
 ///
-/// It has no order for a character without weight that comes after a tab: there, `strcoll` goes
-/// around in circles.
+/// Two kinds of text have no order there, because `strcoll` goes around in circles: a character
+/// without weight that comes after a tab, and a letter that sorts as several at the very end, next to
+/// the same text spelled out with a tab after it (`aß` < `ass⇥` < `aSS` < `aß`).
 pub fn Locale.push_order(l: Locale, text: [u8], mut scratch: std.bytes.Bytes, mut out: std.bytes.Bytes) needs { C } {
     if !l.gappy { return push_key(text, mut scratch, mut out) }
     let n = text.len()

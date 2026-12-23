@@ -101,10 +101,10 @@ def run(exe, args, data, env):
 
 
 def tame_macos(d):
-    """GNU sort on macOS can't compare text that isn't valid, and compares characters its locales
-    don't know in circles when they come after a tab. See src/locale.blood."""
+    """GNU sort on macOS can't compare text that isn't valid, and with tabs around it compares characters
+    its locales don't know, and letters that sort as several, in circles. See src/locale.blood."""
     s = d.decode("utf-8", "ignore")
-    return (re.sub("[日本\u2019\u0001-\u0008\u000e-\u001f\u007f]", "", s) if "\t" in s else s).encode()
+    return (re.sub("[日本ß\u2019\u0001-\u0008\u000e-\u001f\u007f]", "", s) if "\t" in s else s).encode()
 
 
 def main():
