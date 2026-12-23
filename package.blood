@@ -1,7 +1,7 @@
 /// `bsort`: GNU `sort`, rewritten in Blood.
 Package {
     name: "bsort"
-    version: "0.2.0"
+    version: "0.2.1"
     src: "src"
     entry: "bsort.main"
     ffi: Ffi {

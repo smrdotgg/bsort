@@ -13,15 +13,18 @@ priv fn arguments() -> Vec<std.bytes.Bytes> needs { std.sys.Env } {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.SystemEnv, std.sys.SystemProcess, std.sys.ProcSys, std.os.Libc, std.tasks.PoolTasks, bsort.locale.C, bsort.memory.Pages, bsort.collate.Raw, bsort.posix.Calls } {
+    provide { std.sys.SystemEnv, std.sys.SystemProcess, std.sys.ProcSys, std.os.Libc, std.tasks.PoolTasks, bsort.locale.C, bsort.memory.Pages, bsort.memory.Last, bsort.collate.Raw, bsort.posix.Calls } {
         let program = std.sys.Env.arg0_bytes() ?? std.bytes.Bytes.new()
-        match try { run(program)? } {
+        let code = match try { run(program)? } {
             .Ok(code) => code
             .Err(f) => {
                 f.print(program.view_of())
                 f.code
             }
         }
+        // Nothing is left to write, and the system takes memory back faster than it can be freed.
+        bsort.memory.Last._exit(code.to_i32())
+        code
     }
 }
 

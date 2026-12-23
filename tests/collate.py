@@ -32,7 +32,10 @@ def main():
         # See Locale.push_order in src/locale.blood.
         if sys.platform == "darwin": PARTS[:] = [x for x in PARTS if x not in ("\t", "\x01")]
         code = {"UTF-8": "utf-8", "eucjp": "euc-jp"}.get(name.partition(".")[2], "latin-1")
-        parts = r.sample(PARTS + LETTERS if r.random() < 0.3 else r.choice([PARTS, LETTERS]), r.randrange(2, 9))
+        pool = PARTS + LETTERS if r.random() < 0.3 else r.choice([PARTS, LETTERS])
+        # Small ASCII text has tables of its own.
+        if r.random() < 0.25: pool = [x for x in pool if x.isascii()]
+        parts = r.sample(pool, r.randrange(2, 9))
         text = "".join("".join(r.choices(parts, k=r.randrange(9))) + "\n" for _ in range(r.choice([50, 3000, 20000]))).encode(code, "ignore")
         args = r.choice([[], ["-s"], ["-u"], ["-r"]])
         env = {**os.environ, "LC_ALL": name}

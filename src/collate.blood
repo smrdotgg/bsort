@@ -56,6 +56,9 @@ fn negated(x: u32) -> u64 { (0 - x).to_u64() }
 /// Weights of ASCII characters come first, and this is plenty for them.
 const ASCII_WEIGHTS: u64 = 1 << 12
 
+/// Room for the last list of sequences that starts with an ASCII character.
+const ASCII_LIST: u64 = 1 << 9
+
 /// Copies the tables of the locale in force. `.None` if the C library keeps none, or if they turn
 /// out not to order things the way it does.
 pub fn Tables.load() -> Option<Tables> needs { Raw } { copy_tables(false) }
@@ -72,12 +75,19 @@ priv fn copy_tables(ascii: bool) -> Option<Tables> needs { Raw } {
     // The parts lie one after another, so each ends where the next one starts.
     for i in 1..5 { if at[i] >= at[i + 1] || at[i + 1] - at[i] > 1 << 26 { return .None } }
     if at[2] - at[1] != 1024 { return .None }
+    let table = copied(at[1], 1024)
+    let extra = at[4] - at[3]
+    if ascii {
+        let last: u64 = 0
+        for c in 1..128u64 { if word(table, c * 4) >= NEGATIVE { last = std.num.max(last, negated(word(table, c * 4))) } }
+        extra = std.num.min(extra, last + ASCII_LIST)
+    }
     let t = Tables {
         levels,
         rules: copied(at[0], if at[1] > at[0] { std.num.min(at[1] - at[0], levels * MAX_SECTIONS) } else { levels }),
-        table: copied(at[1], 1024),
+        table,
         weights: copied(at[2], if ascii { std.num.min(at[3] - at[2], ASCII_WEIGHTS) } else { at[3] - at[2] }),
-        extra: copied(at[3], at[4] - at[3]),
+        extra: copied(at[3], extra),
         indirect: copied(at[4], if ascii { 0 } else { at[5] - at[4] }),
         simple: [false; 256],
         ascii: [[0; 4]; 128],
@@ -90,9 +100,11 @@ priv fn copy_tables(ascii: bool) -> Option<Tables> needs { Raw } {
     if t.agrees(ascii) { .Some(t) } else { .None }
 }
 
-/// The `n` bytes at the address `from`, and 16 more.
+const SPARE: u64 = 16
+
+/// The `n` bytes at the address `from`, and [[SPARE]] more.
 pub fn copied(from: u64, n: u64) -> std.bytes.Bytes needs { Raw } {
-    let b = std.bytes.Bytes.zeroed(n + 16)
+    let b = std.bytes.Bytes.zeroed(n + SPARE)
     let _ = Raw.copy(mut b.slice_mut(0, n), from, std.ffi.CSize.from_u64(n))
     b
 }
@@ -117,10 +129,12 @@ priv fn Tables.prepare(mut t: Tables, c: u8) {
     t.simple[c.to_u64()] = true
 }
 
-/// Whether the list at `at` in `extra` has a sequence that goes on with an ASCII character.
+/// Whether the list at `at` in `extra` has a sequence that goes on with an ASCII character, or
+/// isn't there to its end.
 priv fn Tables.has_ascii_sequence(t: Tables, from: u64) -> bool {
     let at = from
     loop {
+        if at + 6 + SPARE > t.extra.len() { return true }
         let index = word(t.extra, at)
         let n = t.extra.byte(at + 4).to_u64()
         if n == 0 { return false }
