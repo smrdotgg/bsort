@@ -12,15 +12,9 @@ priv struct Place { slab: u64, offset: u64 }
 @derive(Copy)
 priv struct Part { index: u64, same: bool }
 
-/// The order lines go out in.
-@inline
-priv fn order(p: bsort.key.Plan, a: [u8], b: [u8]) -> std.Ordering {
-    if p.backwards { std.bytes.cmp(b, a) } else { std.bytes.cmp(a, b) }
-}
-
 @inline
 priv fn Bound.is_past(b: Bound, p: bsort.key.Plan, key: [u8]) -> bool {
-    match order(p, key, b.key.view_of()) {
+    match p.order(key, b.key.view_of()) {
         .Less => true
         .Equal => b.after
         .Greater => false
@@ -68,7 +62,7 @@ pub fn merge_runs(p: bsort.key.Plan, store: bsort.store.Store, budget: u64, work
         }
         keys.push(mine)
     }
-    marks.sort_by { a, b => order(p, keys[a.0][a.1].view_of(), keys[b.0][b.1].view_of()) }
+    marks.sort_by { a, b => p.order(keys[a.0][a.1].view_of(), keys[b.0][b.1].view_of()) }
     let bounds: Vec<Bound> = []
     let held: u64 = 0
     for m in marks {
@@ -174,7 +168,7 @@ priv fn work(p: bsort.key.Plan, store: bsort.store.Store, parts: Vec<Part>, cuts
             let sorted = bsort.engine.sort(p, text.view_of(), n, n / average, 1, bsort.sink.Sink.memory(move buf))?
             buf = sorted.memory
         }
-        if q.finish(i, move buf) { q.write_ready()? }
+        if q.finish(i, move buf) { q.write_ready(p)? }
     }
 }
 
@@ -266,8 +260,8 @@ priv fn is_first(p: bsort.key.Plan, streams: Vec<Stream>, i: u64, j: u64) -> boo
     if !a.live || !b.live { return a.live || (!b.live && i < j) }
     if a.head != b.head { return (a.head < b.head) != p.backwards }
     let c = if p.is_plain() {
-        order(p, a.buf.view_range(a.from, a.to), b.buf.view_range(b.from, b.to))
-    } else { order(p, a.key.view_of(), b.key.view_of()) }
+        p.order(a.buf.view_range(a.from, a.to), b.buf.view_range(b.from, b.to))
+    } else { p.order(a.key.view_of(), b.key.view_of()) }
     c == .Less || (c == .Equal && i < j)
 }
 
@@ -276,8 +270,8 @@ priv fn step(p: bsort.key.Plan, mut streams: Vec<Stream>, i: u64, mut k: bsort.k
     if try { streams[i].advance(p, mut k)? } is .Err(errno) { return fail Stuck { errno, input: .Some(i) } }
 }
 
-priv fn give(move out: bsort.sink.Sink, lines: [u8]) -> bsort.sink.Sink needs { std.os.Libc } fails { Stuck } {
-    if try { out.take(lines)? } is .Err(errno) { return fail Stuck { errno, input: .None } }
+priv fn give(p: bsort.key.Plan, move out: bsort.sink.Sink, lines: [u8]) -> bsort.sink.Sink needs { std.os.Libc, bsort.locale.C } fails { Stuck } {
+    if try { out.take(p, lines)? } is .Err(errno) { return fail Stuck { errno, input: .None } }
     out
 }
 
@@ -321,7 +315,7 @@ pub fn merge_streams(p: bsort.key.Plan, mut streams: Vec<Stream>, move out: bsor
                 any = true
             }
             if buf.len() >= FLUSH {
-                out = give(move out, buf.view_of())?
+                out = give(p, move out, buf.view_of())?
                 buf.clear()
             }
         }
@@ -336,7 +330,7 @@ pub fn merge_streams(p: bsort.key.Plan, mut streams: Vec<Stream>, move out: bsor
             at /= 2
         }
     }
-    give(move out, buf.view_of())?
+    give(p, move out, buf.view_of())?
 }
 
 const FLUSH: u64 = 1 << 17

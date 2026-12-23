@@ -15,7 +15,6 @@ namespace bsort.collate
 
 pub shareable extern service Raw {
     fn item(item: i32) -> u64 = "nl_langinfo";
-    fn copy(@ptr mut out: [u8], from: u64, n: std.ffi.CSize) -> u64 = "memcpy";
     fn strcoll(@ptr a: [u8], @ptr b: [u8]) -> i32 = "strcoll";
 }
 
@@ -61,13 +60,13 @@ const ASCII_LIST: u64 = 1 << 9
 
 /// Copies the tables of the locale in force. `.None` if the C library keeps none, or if they turn
 /// out not to order things the way it does.
-pub fn Tables.load() -> Option<Tables> needs { Raw } { copy_tables(false) }
+pub fn Tables.load() -> Option<Tables> needs { Raw, std.Unsafe } { copy_tables(false) }
 
 /// The same, but only good for ASCII, which takes a hundredth of the tables. `.None` also if that
 /// isn't enough.
-pub fn Tables.load_ascii() -> Option<Tables> needs { Raw } { copy_tables(true) }
+pub fn Tables.load_ascii() -> Option<Tables> needs { Raw, std.Unsafe } { copy_tables(true) }
 
-priv fn copy_tables(ascii: bool) -> Option<Tables> needs { Raw } {
+priv fn copy_tables(ascii: bool) -> Option<Tables> needs { Raw, std.Unsafe } {
     if !(std.os.target() is .Linux) { return .None }
     let levels = Raw.item(ITEMS) & 0xFFFF_FFFF
     if levels == 0 || levels > MAX_LEVELS { return .None }
@@ -103,9 +102,23 @@ priv fn copy_tables(ascii: bool) -> Option<Tables> needs { Raw } {
 const SPARE: u64 = 16
 
 /// The `n` bytes at the address `from`, and [[SPARE]] more.
-pub fn copied(from: u64, n: u64) -> std.bytes.Bytes needs { Raw } {
+pub fn copied(from: u64, n: u64) -> std.bytes.Bytes needs { std.Unsafe } {
     let b = std.bytes.Bytes.zeroed(n + SPARE)
-    let _ = Raw.copy(mut b.slice_mut(0, n), from, std.ffi.CSize.from_u64(n))
+    let to = b.slice_mut(0, n)
+    let i: u64 = 0
+    // Many can only be read at once from where the address is a multiple of that.
+    while i < n && (from + i) % 32 != 0 {
+        to[i] = std.ffi.Ptr.from_raw<u8>(from + i).read()
+        i += 1
+    }
+    while i + 32 <= n {
+        std.simd.u8x32.store(std.ffi.Ptr.from_raw<simd<u8, 32>>(from + i).read(), mut to, i)
+        i += 32
+    }
+    while i < n {
+        to[i] = std.ffi.Ptr.from_raw<u8>(from + i).read()
+        i += 1
+    }
     b
 }
 

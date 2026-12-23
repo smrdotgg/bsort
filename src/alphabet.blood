@@ -24,9 +24,16 @@ pub struct Alphabet {
     known: Vec<u64>
     /// Bytes per weight in macOS keys, or zero with glibc's tables.
     width: u64
+    /// What decides between texts of ASCII letters that only differ in case.
+    pub cases: Cases
 }
 
-pub fn Alphabet.none() -> Alphabet { Alphabet { on: false, bytes: [CLOSER; 256], wide: [], known: [], width: 0 } }
+/// How the first letter that isn't in the same case orders two texts. `.Unknown` if that isn't all
+/// there is to it.
+@derive(Copy, Eq)
+pub enum Cases { LowerFirst, UpperFirst, Unknown }
+
+pub fn Alphabet.none() -> Alphabet { Alphabet { on: false, bytes: [CLOSER; 256], wide: [], known: [], width: 0, cases: .Unknown } }
 
 /// Whether eight equal codes leave nothing to compare on the first level, or nothing codes can.
 @inline(always)
@@ -84,10 +91,32 @@ pub fn Alphabet.of(t: Tables, utf8: bool, d: [u8], delim: u8, sample: Vec<u64>) 
         if code_in(known[0..ascii], x) & 1 == 1 { known.push(x) }
     }
     known.sort_u64()
-    let a = Alphabet { on: true, bytes: [CLOSER; 256], wide: [], known, width: 0 }
+    let a = Alphabet { on: true, bytes: [CLOSER; 256], wide: [], known, width: 0, cases: t.cases() }
     for c in 1..128u64 { if t.simple[c] { a.bytes[c] = a.code_of(t, t.alone(c.to_u8())) } }
     if utf8 && pairs > sample.len() / 8 { a.widen(t) }
     a
+}
+
+/// How case orders text. Two letters that differ in it have to have the same weights up to a level
+/// that is the same for all of them.
+priv fn Tables.cases(t: Tables) -> Cases {
+    let level = t.levels
+    let lower: u64 = 0
+    for i in 0..26u64 {
+        let x = 'a' + i
+        let y = 'A' + i
+        if !t.simple[x] || !t.simple[y] { return .Unknown }
+        let n: u64 = 0
+        while n < t.levels && t.ascii[x][n] == t.ascii[y][n] && t.back[x][n] == t.back[y][n] { n += 1 }
+        if n == t.levels || (i > 0 && n != level) || t.back[x][n] || t.back[y][n] { return .Unknown }
+        level = n
+        // Weights of the same length, so where they differ is where the keys do.
+        let one = t.ascii[x][n]
+        let two = t.ascii[y][n]
+        if one >> 24 != two >> 24 { return .Unknown }
+        if one.swap_bytes() < two.swap_bytes() { lower += 1 }
+    }
+    if lower == 26 { .LowerFirst } else if lower == 0 { .UpperFirst } else { .Unknown }
 }
 
 /// The element of a character that is one byte.
@@ -267,8 +296,25 @@ pub fn Alphabet.codes_after(a: Alphabet, l: bsort.locale.Locale, d: [u8], from: 
 }
 
 /// The first eight codes of the text `d[from..to]`, as in [[Alphabet.codes_after]].
-@inline @overflow(wrap)
+@inline(always) @overflow(wrap)
 pub fn Alphabet.codes(a: Alphabet, l: bsort.locale.Locale, d: [u8], from: u64, to: u64) -> u64 needs { bsort.locale.C } {
+    // Eight are looked up however long the text is, since the processor couldn't guess that.
+    let w = std.bytes.load_u64_le(d, from)
+    let out: u64 = 0
+    for i in 0..8 { out = (out << 8) | a.bytes[(w >> (8 * i)) & 255].to_u64() }
+    let n = std.num.min(to - from, 9)
+    let past = (std.u64.MAX >> (4 * std.num.min(n, 8))) >> (4 * std.num.min(n, 8))
+    // Whether any code is zero or CLOSER, or the ninth character could change the eighth.
+    let v = (out | past) & 0xFEFE_FEFE_FEFE_FEFE
+    let odd = (v - 0x0101_0101_0101_0101) & ~v & 0x8080_8080_8080_8080
+    let mark = (d[from + 8].to_u64() >> 7) & (n >> 3) & n
+    if odd | mark != 0 { return a.codes_each(l, d, from, to) }
+    out & ~past
+}
+
+/// The same, a character at a time.
+@overflow(wrap)
+priv fn Alphabet.codes_each(a: Alphabet, l: bsort.locale.Locale, d: [u8], from: u64, to: u64) -> u64 needs { bsort.locale.C } {
     let out: u64 = 0
     let bits: u64 = 0
     let i = from

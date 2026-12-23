@@ -1,7 +1,7 @@
 namespace bsort.collate
 
 test "the shipped locales get keys from their tables" {
-    provide { bsort.locale.C, Raw } {
+    provide { bsort.locale.C, Raw, std.Unsafe } {
         let known = bsort.locale.C.setlocale(6, .Some(c"en_US.UTF-8")).is_some()
         match Tables.load() {
             .Some(x) => {

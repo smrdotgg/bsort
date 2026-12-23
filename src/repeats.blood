@@ -1,0 +1,61 @@
+/// Finding lines that were just seen, for `-u`.
+///
+/// Inputs worth `-u` tend to have the same few lines over and over. Of those that are the same byte
+/// for byte only the first counts, so a worker that remembers some of the lines it saw last can drop
+/// most repeats before they take any sorting. What it misses goes the usual way.
+namespace bsort.repeats
+
+/// Lines longer than this aren't remembered.
+const MOST: u64 = 15
+const BITS: u64 = 12
+/// After this many lines it's clear whether it is worth going on.
+const TRIAL: u64 = 1 << 14
+
+pub struct Repeats {
+    on: bool
+    looked: u64
+    found: u64
+    /// Two for each line: its first eight bytes, and the others with its length and one on top.
+    seen: Vec<u64>
+}
+
+/// Remembers nothing.
+pub fn Repeats.none() -> Repeats { Repeats { on: false, looked: 0, found: 0, seen: [] } }
+
+pub fn Repeats.new() -> Repeats { Repeats { on: true, looked: 0, found: 0, seen: Vec.filled(2 << BITS, 0) } }
+
+/// Leaves out lines that are the same as earlier ones, and returns how many are left. They have to
+/// come in the order they have in the input.
+@inline
+pub fn Repeats.drop(mut r: Repeats, d: [u8], delim: u8, mut lines: [u64]) -> u64 {
+    if !r.on { return lines.len() }
+    let n = drop_seen(d, delim, mut r.seen.view_of_mut(), mut lines)
+    r.looked += lines.len()
+    r.found += lines.len() - n
+    if r.looked > TRIAL && r.found < r.looked / 8 { r.on = false }
+    n
+}
+
+/// The processor couldn't guess which lines are new, so nothing here depends on it.
+@inline(never) @overflow(wrap)
+priv fn drop_seen(d: [u8], delim: u8, mut seen: [u64], mut lines: [u64]) -> u64 {
+    if seen.len() < 2 << BITS { return lines.len() }
+    let kept: u64 = 0
+    for i in 0..lines.len() {
+        let loc = lines[i]
+        let at = bsort.record.start_of(loc)
+        let len = std.num.min(bsort.record.end_of(d, delim, loc) - at, MOST + 1)
+        let m = std.num.min(len, 8)
+        let start = std.bytes.load_u64_le(d, at) & ~((std.u64.MAX << (4 * m)) << (4 * m))
+        let more = (std.bytes.load_u64_le(d, at + 8) & ~((std.u64.MAX << (4 * (len - m))) << (4 * (len - m))) & (std.u64.MAX >> 8)) | ((len + 1) << 56)
+        let slot = (((start ^ (more * MIX)) * MIX) >> (64 - BITS)) * 2
+        let differs = (seen[slot] ^ start) | (seen[slot + 1] ^ more) | (len >> 4)
+        seen[slot] = start
+        seen[slot + 1] = more
+        lines[kept] = loc
+        kept += if differs == 0 { 0 } else { 1 }
+    }
+    kept
+}
+
+const MIX: u64 = 0x9E37_79B9_7F4A_7C15

@@ -35,6 +35,9 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/blood
       - run: blood check
+      - name: No C but what is listed
+        run: python3 tests/pure.py
+      - run: python3 tests/errors.py
       - run: blood test
       - run: blood build --release -o bsort
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

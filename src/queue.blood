@@ -74,7 +74,7 @@ pub fn Queue.give_up(s: Queue) {
 }
 
 /// Writes finished tasks until the next one isn't. Anything a failed write leaves is dropped.
-pub fn Queue.write_ready(s: Queue) needs { std.os.Libc } fails { std.os.Errno } {
+pub fn Queue.write_ready(s: Queue, p: bsort.key.Plan) needs { std.os.Libc, bsort.locale.C } fails { std.os.Errno } {
     let more = true
     while more {
         let taken = s.waiting.with { mut q =>
@@ -83,7 +83,7 @@ pub fn Queue.write_ready(s: Queue) needs { std.os.Libc } fails { std.os.Errno } 
         }
         if !s.failed.load(.Relaxed) {
             errdefer s.give_up()
-            if taken is .Some(lines) { s.out.with_try { mut o => o.take(lines.view())? } }
+            if taken is .Some(lines) { s.out.with_try { mut o => o.take(p, lines.view())? } }
         }
         more = s.waiting.with { mut q =>
             if taken.take() is .Some(lines) { q.free.push(lines) }

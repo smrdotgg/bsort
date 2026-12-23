@@ -217,6 +217,45 @@ pub fn is_exact(head: u64) -> bool {
     h >> 56 != 0xFF && h & 1 == 0
 }
 
+/// A head without its sign, and 1 if it had one.
+@inline(always) @overflow(wrap)
+priv fn unsigned(head: u64) -> (u64, u64) {
+    let minus = (head >> 63) ^ 1
+    (head ^ (0 - minus), minus)
+}
+
+/// Whether a text of `len` bytes that has this head can only be a minus sign, if it has one, and the
+/// integer digits: there is no room for zeros in front, a fraction or anything else.
+@inline(always) @overflow(wrap)
+pub fn is_spelled(head: u64, len: u64) -> bool {
+    let (h, minus) = unsigned(head)
+    let ints = (h >> 56) - 0x81
+    ints - 1 < LEAD_DIGITS && ints + minus == len && h & 1 == 0
+}
+
+/// Writes such a text to `to[at..]`, and up to 16 bytes after it.
+@inline(always) @overflow(wrap)
+pub fn spell(head: u64, mut to: [u8], at: u64) {
+    let (h, minus) = unsigned(head)
+    let lead = (h & 0xFF_FFFF_FFFF_FFFF) >> 2
+    let high = lead / 100_000_000
+    to[at] = '-'
+    std.bytes.store_u64_le_slice(mut to, at + minus, digits_of(high))
+    std.bytes.store_u64_le_slice(mut to, at + minus + 8, digits_of(lead - high * 100_000_000))
+}
+
+/// The eight digits of a number, the first one in the lowest byte.
+@inline(always) @overflow(wrap)
+priv fn digits_of(x: u64) -> u64 {
+    // It splits into numbers of four digits, then two, then one.
+    let a = x / 10_000
+    let v = a | ((x - a * 10_000) << 32)
+    let b = ((v * 5243) >> 19) & 0x7F_0000_007F
+    v = b | ((v - b * 100) << 16)
+    let c = ((v * 103) >> 10) & 0xF_000F_000F_000F
+    (c | ((v - c * 10) << 8)) + 0x3030_3030_3030_3030
+}
+
 /// Appends the bytes that order `d[from..to]` as a number.
 pub fn encode(d: [u8], from: u64, to: u64, p: Punct, mut out: std.bytes.Bytes) {
     let s = scan(d, from, to, p)

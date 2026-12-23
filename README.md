@@ -1,6 +1,6 @@
 # bsort
 
-GNU `sort`, rewritten from scratch in [Blood](https://blood-lang.org). Same options, same output, 8 to 36 times faster on Linux.
+GNU `sort`, rewritten from scratch in [Blood](https://blood-lang.org). Same options, same output, 7 to 55 times faster on Linux.
 
 ## Install
 
@@ -38,7 +38,7 @@ Seconds to sort 1 to 10 million lines on 4 x64 cores, against GNU sort 9.4. Shor
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="bench/results/chart-dark.svg">
-  <img alt="Bar chart of the seconds GNU sort and bsort take for eleven tasks. bsort is 8 to 32 times faster, as in the table below." src="bench/results/chart-light.svg">
+  <img alt="Bar chart of the seconds GNU sort and bsort take for eleven tasks. bsort is 7 to 51 times faster, as in the table below." src="bench/results/chart-light.svg">
 </picture>
 
 How many times faster than GNU sort, on three machines:
@@ -46,25 +46,25 @@ How many times faster than GNU sort, on three machines:
 <!-- results: bench/report.py -->
 | | Options | Locale | linux-x64 | linux-arm64 | macos-arm64 |
 |---|---|---|---:|---:|---:|
-| Whole lines |  | C | 16.3× | 20.6× | 12.5× |
-| Whole lines |  | en_US | 31.5× | 35.7× | 62.1× |
-| Whole lines, one thread | `--parallel=1` | C | 12.9× | 12.5× | 10.2× |
-| Whole lines, 100 MB of memory | `-S 100M` | C | 8.1× | 11.2× | 7.7× |
-| Words with many repeats |  | C | 11.2× | 15.8× | 11.2× |
-| Words with many repeats |  | en_US | 15.1× | 15.3× | 31.3× |
-| Unique words | `-u` | en_US | 16.1× | 16.2× | 31.3× |
-| Numbers | `-n` | C | 25.7× | 28.6× | 18.9× |
-| Numbers | `-n` | en_US | 24.7× | 29.2× | 20.7× |
-| File sizes | `-h` | C | 19.8× | 19.4× | 15.5× |
-| Version numbers | `-V` | C | 18.0× | 14.6× | 24.4× |
-| Table by city, then amount | `-t $'\t' -k3,3 -k4,4nr` | C | 24.4× | 21.9× | 22.6× |
-| Table by city, then amount | `-t $'\t' -k3,3 -k4,4nr` | en_US | 24.6× | 21.4× | 29.1× |
-| Log by status, size, client | `-k7,7n -k8,8nr -k1,1` | en_US | 25.6× | 24.0× | 26.9× |
-| Count words, most frequent first | `sort \| uniq -c \| sort -rn` | en_US | 12.9× | 12.2× | 18.1× |
-| 200 runs on three lines |  | en_US | 1.3× | 1.3× | 1.2× |
+| Whole lines |  | C | 18.0× | 26.6× | 16.9× |
+| Whole lines |  | en_US | 38.2× | 41.8× | 105.2× |
+| Whole lines, one thread | `--parallel=1` | C | 13.1× | 14.8× | 13.1× |
+| Whole lines, 100 MB of memory | `-S 100M` | C | 7.5× | 10.9× | 7.4× |
+| Words with many repeats |  | C | 12.7× | 18.6× | 13.7× |
+| Words with many repeats |  | en_US | 34.6× | 34.6× | 66.5× |
+| Unique words | `-u` | en_US | 50.5× | 55.3× | 122.9× |
+| Numbers | `-n` | C | 23.9× | 37.6× | 23.1× |
+| Numbers | `-n` | en_US | 23.9× | 36.4× | 23.7× |
+| File sizes | `-h` | C | 19.0× | 21.8× | 18.9× |
+| Version numbers | `-V` | C | 21.7× | 19.2× | 28.6× |
+| Table by city, then amount | `-t $'\t' -k3,3 -k4,4nr` | C | 24.9× | 27.8× | 24.7× |
+| Table by city, then amount | `-t $'\t' -k3,3 -k4,4nr` | en_US | 29.5× | 31.5× | 44.3× |
+| Log by status, size, client | `-k7,7n -k8,8nr -k1,1` | en_US | 27.0× | 25.3× | 35.0× |
+| Count words, most frequent first | `sort \| uniq -c \| sort -rn` | en_US | 17.1× | 17.6× | 18.6× |
+| 200 runs on three lines |  | en_US | 1.3× | 1.3× | 1.3× |
 <!-- end of results -->
 
-These are medians of five runs on GitHub's runners, which other people's jobs share: an AMD EPYC 9V45 and a Neoverse N2 with 4 cores each, and an Apple M1 with 3. On Linux, runs of the same thing were within 10% of each other, or 30% with the memory limit on arm64. The Mac was noisier: some runs took twice as long as others. Its `en_US` numbers are that high because text comparison in Apple's C library is slow. Both programs use all cores unless noted, print to `/dev/null`, and read files the system has cached. bsort needs a quarter to three quarters of the memory GNU sort does, except where that is capped or the input is tiny. The [full results](bench/results) have times, CPU use and memory.
+These are medians of five runs on GitHub's runners, which other people's jobs share: an AMD EPYC 7763 and a Neoverse N2 with 4 cores each, and an Apple M1 with 3. On Linux, runs of the same thing were within 12% of each other. The Mac was noisier: some runs took up to four times as long as others. Its `en_US` numbers are that high because text comparison in Apple's C library is slow. Both programs use all cores unless noted, print to `/dev/null`, and read files the system has cached. bsort needs a fifth to three quarters of the memory GNU sort does, except where that is capped or the input is tiny. The [full results](bench/results) have times, CPU use and memory.
 
 On small inputs there is little to win: either takes about a millisecond.
 
@@ -75,21 +75,21 @@ How long other programs take, as a multiple of bsort's time, on 4 x64 cores. In 
 <!-- rivals: bench/report.py -->
 | | Lines | Lines, one thread | Lines, 100 MB | `-n` | `-h` | `-V` | Lines, en_US | Two keys, en_US | Three lines, 200 runs |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| [Blood's own example](https://github.com/anomalyco/blood/tree/v0.0.19/apps/bsort) | 1.1× | 1.1× | 1.5× | 1.2× | 1.4× | 1.1× | ✗ | 1.0× | 1.2× |
-| [GNU sort 9.12](https://www.gnu.org/software/coreutils/) | 14.8× | 10.3× | 7.9× | 16.7× | 13.5× | 17.2× | 33.1× | 15.3× | **0.90×** |
-| [uutils 0.13](https://github.com/uutils/coreutils) | 13.7× | 7.8× | 6.3× | 12.9× | 18.9× | 27.3× | 62.7× | 26.1× | 2.3× |
-| [claude-rewrites-gnu-sort](https://github.com/rockingshan/claude-rewrites-gnu-sort) | 2.2× | 1.5× | 2.3× | 3.1× | 4.7× | 16.1× | ✗ | 10.4× | 1.2× |
-| [fcoreutils 0.22](https://crates.io/crates/fcoreutils) | 2.5× | 1.2× | 1.3× | 3.6× | 4.2× | 20.4× | ✗ | 13.6× | 1.5× |
-| [gnu-sort 1.0.5](https://crates.io/crates/gnu-sort) | 20.6× | 5.1× | ✗ | 5.3× | ✗ | ✗ | 67.2× | ✗ | 1.1× |
-| [gnu-dogfish](https://github.com/oddurs/gnu-dogfish) | 7.5× | 5.3× | 5.0× | 10.1× | 10.8× | 18.9× | ✗ | 14.0× | 1.6× |
-| [gsort 0.6.1](https://crates.io/crates/gsort) | 14.0× | 7.6× | 7.4× | 67.0× | ✗ | ✗ | ✗ | ✗ | 1.7× |
-| [rank](https://github.com/tenseleyFlow/rank) | 9.8× | 4.8× | 13.2× | 48.2× | 21.7× | 36.9× | 70.3× | 71.6× | **0.78×** |
-| [zsort](https://github.com/andrezaiats/zsort) | 3.6× | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | **0.90×** |
+| [Blood's own example](https://github.com/anomalyco/blood/tree/v0.0.19/apps/bsort) | 1.6× | 1.4× | 1.5× | 1.2× | 1.6× | 1.3× | ✗ | 1.5× | 1.2× |
+| [GNU sort 9.12](https://www.gnu.org/software/coreutils/) | 15.3× | 14.5× | 7.5× | 27.8× | 16.2× | 21.9× | 32.2× | 27.6× | **0.90×** |
+| [uutils 0.13](https://github.com/uutils/coreutils) | 12.0× | 14.0× | 6.3× | 17.5× | 18.2× | 33.2× | 67.6× | 41.4× | 2.7× |
+| [claude-rewrites-gnu-sort](https://github.com/rockingshan/claude-rewrites-gnu-sort) | 3.4× | 1.6× | 2.6× | 3.0× | 4.8× | 20.2× | ✗ | 15.7× | 1.2× |
+| [fcoreutils 0.22](https://crates.io/crates/fcoreutils) | 3.1× | 1.5× | 1.2× | 4.0× | 3.8× | 25.6× | ✗ | 23.0× | 2.1× |
+| [gnu-sort 1.0.5](https://crates.io/crates/gnu-sort) | 20.9× | 12.6× | ✗ | 7.1× | ✗ | ✗ | 76.0× | ✗ | 1.2× |
+| [gnu-dogfish](https://github.com/oddurs/gnu-dogfish) | 8.1× | 8.0× | 4.9× | 14.6× | 13.9× | 23.4× | ✗ | 18.7× | 1.7× |
+| [gsort 0.6.1](https://crates.io/crates/gsort) | 13.6× | 12.0× | 7.3× | 79.2× | ✗ | ✗ | ✗ | ✗ | 2.0× |
+| [rank](https://github.com/tenseleyFlow/rank) | 15.7× | 5.3× | 9.0× | 63.7× | 22.9× | 45.5× | 76.8× | 113.5× | **0.78×** |
+| [zsort](https://github.com/andrezaiats/zsort) | 5.1× | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | 1.0× |
 <!-- end of rivals -->
 
 fcoreutils and gnu-sort use more than one thread even when told not to, and fcoreutils, gsort and rank hardly heed the memory limit. Blood's example orders text by its bytes in every locale, which is less work and happens to be right for the table.
 
-On large inputs nothing beats bsort on x64, though Blood's example ties with it on numbers in `en_US`. On arm64, Blood's example is by 2 to 8% for one thread, versions and the table in `en_US`. On the Mac it is by 32% for one thread, where fcoreutils is by 5%, and by up to 9% for many repeats, numbers in `en_US` and that table. On tiny inputs, starting up is all there is, and a few programs do that up to a quarter faster. The numbers are in [bench/results/rivals](bench/results/rivals).
+On large inputs nothing beats bsort on Linux. On the Mac, Blood's example ties with it here on the table in `en_US`, but single results vary a lot there: over 25 runs it took 1.4 times as long. On tiny inputs, starting up is all there is, and a few programs take up to 22% less time for that. On the Mac Blood's example is one of them, with up to 8% less, because it doesn't load the locale. The numbers are in [bench/results/rivals](bench/results/rivals).
 
 To run them yourself, on your machine or on GitHub's:
 
@@ -120,9 +120,19 @@ What differs:
 
 - Every line gets eight bytes that order like the start of its key: text, a number or a version. Lines are split into 256 buckets by those, and two counting passes put each bucket in order. Only lines whose eight bytes are the same need another look, and often those bytes are all there is.
 - For text in a locale, those bytes are one code per letter, made from the weights in the C library's own tables. GNU sort has the C library compare whole texts every time; here only lines that tie need that much.
+- With `-u`, repeats of lines that a thread has just seen are dropped before they take any sorting.
 - Fields and line ends are found 64 bytes at a time. Numbers are read 16 digits at a time.
-- Files of 4 MB or more are mapped into memory instead of copied there.
+- A single file of 4 MB or more is mapped into memory instead of copied there.
 - All cores split, sort and write at once. Inputs beyond the memory limit are sorted in pieces, written to temporary files and merged.
+
+All of it is written in Blood: no C, no assembly. Blood's own library reaches files and threads through the system's C library, and bsort itself asks that for a few more things:
+
+- the rules of the locale: `setlocale`, `nl_langinfo`, `strcoll` and `strxfrm`. On Linux, bsort makes its keys from glibc's tables. It calls `strcoll` once, to check them, and `strxfrm` for `-R` or where a locale has no tables. Apple doesn't share its tables, so on a Mac `strxfrm` makes the keys of most text in a locale
+- which bytes are spaces, letters and so on, once at the start: `isspace`, `isblank`, `isprint`, `isalnum`, `toupper`
+- how wide characters are, for `--debug`: `mbrtowc`, `wcwidth`, `iswcntrl`
+- memory: `madvise` for huge pages on Linux, `sysconf` for how much a Mac has
+
+[tests/pure.py](tests/pure.py) keeps it at that.
 
 ## Build
 
@@ -141,6 +151,8 @@ tests/fuzz.py ./bsort         # random command lines, against the system's GNU s
 tests/deep.py ./bsort         # the same with big inputs
 tests/files.py ./bsort        # files that are mapped, in odd situations
 tests/messages.py ./bsort     # command lines that go wrong
+tests/pure.py                 # no C functions but those it lists
+tests/errors.py               # the words for errors, against the C library's
 ```
 
 ## License

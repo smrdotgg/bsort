@@ -4,7 +4,6 @@ namespace bsort.locale
 pub shareable extern service C {
     fn setlocale(category: i32, name: Option<std.ffi.CStr>) -> Option<std.ffi.CStr> = "setlocale";
     fn nl_langinfo(item: i32) -> Option<std.ffi.CStr> = "nl_langinfo";
-    fn strerror(code: i32) -> Option<std.ffi.CStr> = "strerror";
     fn strxfrm(@ptr mut out: [u8], @ptr text: [u8], room: std.ffi.CSize) -> std.ffi.CSize = "strxfrm";
     fn isspace(c: i32) -> i32 = "isspace";
     fn isblank(c: i32) -> i32 = "isblank";
@@ -50,8 +49,9 @@ pub struct Locale {
     pub tables: Option<bsort.collate.Tables>
     /// `strxfrm` has nothing for some characters that `strcoll` tells apart, as on macOS.
     pub gappy: bool
-    /// The bytes that have a weight of their own there.
-    pub weighty: [bool; 256]
+    /// The bytes that have a weight of their own there, once `weighed`.
+    weighty: [bool; 256]
+    weighed: bool
     /// Bytes per weight on each level of its keys there.
     pub widths: Vec<u64>
     pub collate_name: str
@@ -64,6 +64,8 @@ pub struct Locale {
     pub wide_group: bool
     /// Upper-case month abbreviations, January first.
     pub months: Vec<Vec<u8>>
+    /// All of the above is known, and not only how text orders. See [[Locale.complete]].
+    complete: bool
 }
 
 const C_MONTHS: [str; 12] = [
@@ -90,6 +92,7 @@ pub fn Locale.c() -> Locale {
         tables: .None,
         gappy: false,
         weighty: [false; 256],
+        weighed: false,
         widths: [],
         collate_name: "C",
         utf8: false,
@@ -98,6 +101,7 @@ pub fn Locale.c() -> Locale {
         punct: bsort.number.Punct { point: '.', group: 256 },
         wide_group: false,
         months,
+        complete: true,
     }
 }
 
@@ -110,7 +114,7 @@ priv fn text_of(s: Option<std.ffi.CStr>, otherwise: str) -> str {
 }
 
 /// The bytes of a string the C library returned, in whatever encoding the locale has.
-priv fn bytes_of(s: Option<std.ffi.CStr>) -> std.bytes.Bytes needs { bsort.collate.Raw } {
+priv fn bytes_of(s: Option<std.ffi.CStr>) -> std.bytes.Bytes needs { std.Unsafe } {
     if s is .Some(c) && c.len() > 0 {
         let b = bsort.collate.copied(c.as_ptr(), c.len())
         b.truncate(c.len())
@@ -120,7 +124,7 @@ priv fn bytes_of(s: Option<std.ffi.CStr>) -> std.bytes.Bytes needs { bsort.colla
 }
 
 /// Punctuation counts only when it is one byte.
-priv fn single_byte(s: Option<std.ffi.CStr>, otherwise: u64) -> u64 needs { bsort.collate.Raw } {
+priv fn single_byte(s: Option<std.ffi.CStr>, otherwise: u64) -> u64 needs { std.Unsafe } {
     let t = bytes_of(s)
     if t.len() == 1 { t.byte(0).to_u64() } else { otherwise }
 }
@@ -131,42 +135,33 @@ priv fn is_bytewise(name: str) -> bool {
     name == "C" || name == "POSIX" || name == "C.UTF-8" || name == "C.utf8"
 }
 
+/// Whether the environment names one locale for everything.
+priv fn is_uniform() -> bool needs { std.sys.Env } {
+    if std.sys.Env.var_bytes("LC_ALL") is .Some(v) && !v.is_empty() { return true }
+    let parts: [str; 6] = ["LC_COLLATE", "LC_CTYPE", "LC_MESSAGES", "LC_MONETARY", "LC_NUMERIC", "LC_TIME"]
+    !parts.any { name => std.sys.Env.var_bytes(name) is .Some(v) && !v.is_empty() }
+}
+
 /// Adopts the environment's locale. If the C library doesn't have it, that leaves `C`.
-pub fn Locale.from_env() -> Locale needs { C, bsort.collate.Raw } {
+///
+/// This only finds out how text orders and whether it is UTF-8. [[Locale.complete]] does the rest.
+pub fn Locale.from_env() -> Locale needs { C, std.sys.Env } {
     let n = codes()
-    let known = C.setlocale(n.all, .Some(c"")).is_some()
     let loc = Locale.c()
-    if !known {
-        loc.missing = true
-        return loc
-    }
-    let ctype = text_of(C.setlocale(n.ctype, .None), "C")
-    if ctype != "C" && ctype != "POSIX" {
-        for i in 0..256 {
-            let c = i.to_i32()
-            loc.classes.blank[i] = C.isblank(c) != 0
-            loc.classes.space[i] = C.isspace(c) != 0
-            loc.classes.print[i] = C.isprint(c) != 0
-            loc.classes.alnum[i] = C.isalnum(c) != 0
-            loc.classes.upper[i] = C.toupper(c).to_u8()
-            if loc.classes.blank[i] != (c == 32 || c == 9) { loc.classes.common_blanks = false }
+    // macOS reads every part of a locale from a file of its own, which takes as long as a small sort.
+    if std.os.macos() && is_uniform() && text_of(C.setlocale(n.collate, .Some(c"")), "").ends_with(".UTF-8") { loc.utf8 = true } else {
+        if C.setlocale(n.all, .Some(c"")).is_none() {
+            loc.missing = true
+            return loc
         }
+        loc.utf8 = text_of(C.nl_langinfo(n.codeset), "") == "UTF-8"
     }
-    loc.utf8 = text_of(C.nl_langinfo(n.codeset), "") == "UTF-8"
-    loc.punct.point = single_byte(C.nl_langinfo(n.radix), '.')
-    let group = C.nl_langinfo(n.thousands)
-    loc.punct.group = single_byte(group, 256)
-    loc.wide_group = group is .Some(g) && g.len() > 1
+    loc.complete = false
     let collate = text_of(C.setlocale(n.collate, .None), "C")
     loc.collates = !is_bytewise(collate)
     loc.hard = collate != "C" && collate != "POSIX"
     loc.gappy = loc.collates && std.os.macos()
     if loc.gappy {
-        let end: u64 = if loc.utf8 { 128 } else { 256 }
-        for i in 1..end {
-            let one: [u8; 2] = [i.to_u8(), 0]
-            loc.weighty[i] = has_weight(one)
-        }
         // The key of a letter has one weight per level, with dots between.
         let key = std.bytes.Bytes.new()
         let letter: [u8; 2] = ['a', 0]
@@ -179,23 +174,56 @@ pub fn Locale.from_env() -> Locale needs { C, bsort.collate.Raw } {
         }
     }
     loc.collate_name = collate
+    loc
+}
+
+/// Finds out what kinds of characters there are, and how numbers and months are written. Keys need
+/// that, and on macOS so does text that isn't ASCII.
+pub fn Locale.complete(mut l: Locale) needs { C, std.Unsafe } {
+    if l.complete { return }
+    l.complete = true
+    let n = codes()
+    let _ = C.setlocale(n.all, .Some(c""))
+    let ctype = text_of(C.setlocale(n.ctype, .None), "C")
+    if ctype != "C" && ctype != "POSIX" {
+        for i in 0..256 {
+            let c = i.to_i32()
+            l.classes.blank[i] = C.isblank(c) != 0
+            l.classes.space[i] = C.isspace(c) != 0
+            l.classes.print[i] = C.isprint(c) != 0
+            l.classes.alnum[i] = C.isalnum(c) != 0
+            l.classes.upper[i] = C.toupper(c).to_u8()
+            if l.classes.blank[i] != (c == 32 || c == 9) { l.classes.common_blanks = false }
+        }
+    }
+    l.punct.point = single_byte(C.nl_langinfo(n.radix), '.')
+    let group = C.nl_langinfo(n.thousands)
+    l.punct.group = single_byte(group, 256)
+    l.wide_group = group is .Some(g) && g.len() > 1
     for i in 0..12 {
         let name = bytes_of(C.nl_langinfo(n.month + i.to_i32()))
         let m: Vec<u8> = []
         for b in name.view_of() {
-            if !loc.classes.blank[b.to_u64()] { m.push(loc.classes.upper[b.to_u64()]) }
+            if !l.classes.blank[b.to_u64()] { m.push(l.classes.upper[b.to_u64()]) }
         }
-        loc.months[i] = move m
+        l.months[i] = move m
     }
-    loc
 }
 
 /// Text up to this size is worth a look to see if it is all ASCII.
 const SMALL: u64 = 1 << 16
 
 /// Gets what it takes to make collation keys, for `text` if that is all there is.
-pub fn Locale.prepare(mut l: Locale, text: Option<[u8]>) needs { bsort.collate.Raw } {
+pub fn Locale.prepare(mut l: Locale, text: Option<[u8]>) needs { C, bsort.collate.Raw, std.Unsafe } {
     if !l.collates || l.tables.is_some() { return }
+    if l.gappy {
+        // It takes longer to ask about every byte than about those of a few lines.
+        if l.weighed || (text is .Some(d) && d.len() < 128 && std.bytes.is_ascii(d)) { return }
+        l.complete()
+        for i in 1..256u64 { l.weighty[i] = (i < 128 || !l.utf8) && has_weight([i.to_u8(), 0]) }
+        l.weighed = true
+        return
+    }
     if text is .Some(d) && d.len() <= SMALL && std.bytes.is_ascii(d) { l.tables = bsort.collate.Tables.load_ascii() }
     if l.tables.is_none() { l.tables = bsort.collate.Tables.load() }
 }
@@ -329,7 +357,8 @@ priv fn Locale.push_weightless(l: Locale, d: [u8], mut out: std.bytes.Bytes) nee
     let i: u64 = 0
     while i < d.len() {
         if d[i] < 0x80 || !l.utf8 {
-            if !l.weighty[d[i].to_u64()] { out.push_byte(d[i]) }
+            let has = if l.weighed { l.weighty[d[i].to_u64()] } else { has_weight([d[i], 0]) }
+            if !has { out.push_byte(d[i]) }
             i += 1
             continue
         }
