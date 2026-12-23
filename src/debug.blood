@@ -62,6 +62,7 @@ pub fn warnings(keys: [bsort.key.Key], whole_line: bool, tab: u64, tail: bool, u
         let note = if tab == point { "" } else { "note " }
         out.push("${note}numbers use ${shown(point, locale)} as a decimal point in this locale")
     }
+    if decimal && locale.wide_group { out.push("the multi-byte number group separator in this locale is not supported") }
     // With a last resort, reversing still does something.
     let reverses = unused.contains("r")
     let letters = if tail { unused.replace("r", "") } else { unused }
@@ -84,12 +85,12 @@ priv fn separates(tab: u64, c: u64, group: u64, locale: bsort.locale.Locale) -> 
 }
 
 /// Columns that text takes on a terminal, counting a tab as one.
-priv fn columns(d: [u8], utf8: bool) -> u64 needs { bsort.locale.C } {
+priv fn columns(d: [u8]) -> u64 needs { bsort.locale.C } {
     let n: u64 = 0
     let i: u64 = 0
     while i < d.len() {
         let c = d[i]
-        if c < 0x80 || !utf8 {
+        if c < 0x80 {
             if c == '\t' || (c >= ' ' && c != 0x7F) { n += 1 }
             i += 1
             continue
@@ -123,9 +124,9 @@ pub fn push_line(p: bsort.key.Plan, d: [u8], mut out: std.bytes.Bytes) needs { b
     line.resize(d.len() + bsort.record.PAD, 0)
     for k in p.keys {
         let (from, to) = compared(p, k, line.view_of(), d.len())
-        push_mark(columns(d[0..from], p.locale.utf8), if to > from { columns(d[from..to], p.locale.utf8) } else { 0 }, mut out)
+        push_mark(columns(d[0..from]), if to > from { columns(d[from..to]) } else { 0 }, mut out)
     }
-    if p.last_resort || p.keys.is_empty() { push_mark(0, columns(d, p.locale.utf8), mut out) }
+    if p.last_resort || p.keys.is_empty() { push_mark(0, columns(d), mut out) }
 }
 
 priv fn push_mark(at: u64, width: u64, mut out: std.bytes.Bytes) {

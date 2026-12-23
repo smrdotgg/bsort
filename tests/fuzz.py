@@ -100,11 +100,13 @@ def run(exe, args, data, env):
     return p.returncode, p.stdout, p.stderr
 
 
-def tame_macos(d):
-    """GNU sort on macOS can't compare text that isn't valid, and with tabs around it compares characters
-    its locales don't know, and letters that sort as several, in circles. See src/locale.blood."""
+def tame_macos(d, tabs):
+    """GNU sort on macOS can't compare text that isn't valid. And tabs don't go together with characters
+    that have no weight there, or several. See src/locale.blood."""
     s = d.decode("utf-8", "ignore")
-    return (re.sub("[日本ß\u2019\u0001-\u0008\u000e-\u001f\u007f]", "", s) if "\t" in s else s).encode()
+    if not tabs: return s.replace("\t", " ").encode()
+    s = re.sub("[日本ß\u2019\u0001-\u0008\u000e-\u001f\u007f]", "", s)
+    return re.sub("[^\n\0]*[^\0-\x7f][^\n\0]*", lambda line: line[0].replace("\t", " "), s).encode()
 
 
 def main():
@@ -115,6 +117,7 @@ def main():
     a.add_argument("--only", default="")
     a.add_argument("--skip", action="append", default=[])
     a.add_argument("--gnu", default="/usr/bin/sort")
+    a.add_argument("--locales", default=",".join(LOCALES), help="with LOCPATH set, they come from there")
     a.add_argument("--extra", default="", help="options only bsort gets")
     a.add_argument("--stop", type=int, default=5)
     o = a.parse_args()
@@ -130,9 +133,9 @@ def main():
     while time.time() < end and bad < o.stop:
         r = random.Random(seed)
         args, sep, delim = command(r, "salt")
-        env = {"LC_ALL": r.choice(LOCALES), "PATH": os.environ["PATH"]}
+        env = {"LC_ALL": r.choice(o.locales.split(",")), **{k: os.environ[k] for k in ("PATH", "LOCPATH") if k in os.environ}}
         data = text(r, sep, delim)
-        tame = tame_macos if sys.platform == "darwin" and "US" in env["LC_ALL"] else lambda d: d
+        tame = (lambda d: tame_macos(d, seed % 2)) if sys.platform == "darwin" and "US" in env["LC_ALL"] else lambda d: d
         data = tame(data)
         files = []
         for i in range(r.choice([0, 0, 0, 1, 2, 3])):

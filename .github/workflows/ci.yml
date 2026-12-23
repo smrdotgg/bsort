@@ -52,13 +52,15 @@ jobs:
           - { name: debug, args: "--only=--debug" }
           - { name: merge, args: "--only=-m" }
           - { name: big, args: "", script: tests/deep.py }
+          - { name: locales, args: "--locales=$locales" }
         include:
           - { name: linux-x64, os: ubuntu-24.04 }
           - { name: linux-arm64, os: ubuntu-24.04-arm }
           - { name: macos-arm64, os: macos-15 }
         exclude:
-          # GNU sort from Homebrew is newer and marks keys differently.
+          # GNU sort from Homebrew is newer and marks keys differently, and macOS can't make locales.
           - { name: macos-arm64, part: { name: debug, args: "--only=--debug" } }
+          - { name: macos-arm64, part: { name: locales, args: "--locales=$locales" } }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -73,6 +75,15 @@ jobs:
         run: sudo locale-gen en_US.UTF-8
       - if: runner.os == 'macOS'
         run: brew list coreutils >/dev/null 2>&1 || brew install coreutils
+      # Languages with other alphabets, and other encodings.
+      - if: matrix.part.name == 'locales'
+        run: |
+          for l in ar_EG cs_CZ cy_GB da_DK es_ES fr_CA hu_HU ja_JP pl_PL sv_SE th_TH tr_TR vi_VN zh_CN; do echo "$l UTF-8 $l.UTF-8"; done > list
+          echo "de_DE ISO-8859-1 de_DE
+          fr_CA ISO-8859-1 fr_CA
+          ja_JP EUC-JP ja_JP.eucjp" >> list
+          mkdir locales; xargs -P 4 -L 1 sh -c 'localedef -i "$0" -f "$1" "locales/$2" || test -d "locales/$2"' < list
+          echo "locales=$(ls locales | paste -sd,)" >> "$GITHUB_ENV"; echo "LOCPATH=$PWD/locales" >> "$GITHUB_ENV"
       # One stream of command lines per core, new ones every time.
       - shell: bash
         run: |
@@ -81,7 +92,7 @@ jobs:
             python3 ${{ matrix.part.script || 'tests/fuzz.py' }} ./bsort --gnu "$gnu" --seconds 60 --seed "$((GITHUB_RUN_ID % 1000000 * 10 + i))0000" ${{ matrix.part.args }} > "part$i.txt" 2>&1 & jobs+=($!)
           done
           (cd "$RUNNER_TEMP" && python3 "$GITHUB_WORKSPACE/tests/floats.py" "$GITHUB_WORKSPACE/bsort" --gnu "$gnu" --seconds 30) > part5.txt 2>&1 & jobs+=($!)
-          if [ "${{ runner.os }}" = Linux ]; then python3 tests/collate.py ./bsort --seconds 30 --seed "$((GITHUB_RUN_ID % 1000000))000" > part6.txt 2>&1 & jobs+=($!); fi
+          if [ "${{ runner.os }}" = Linux ]; then python3 tests/collate.py ./bsort --seconds 30 --seed "$((GITHUB_RUN_ID % 1000000))000" ${locales:+--locales "$locales"} > part6.txt 2>&1 & jobs+=($!); fi
           code=0; for j in "${jobs[@]}"; do wait "$j" || code=1; done
           cat part?.txt; exit $code
 

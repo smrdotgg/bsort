@@ -55,6 +55,8 @@ pub struct Locale {
     pub missing: bool
     pub classes: Classes
     pub punct: bsort.number.Punct
+    /// Groups of digits have more than a byte between them, which numbers don't take.
+    pub wide_group: bool
     /// Upper-case month abbreviations, January first.
     pub months: Vec<Vec<u8>>
 }
@@ -88,6 +90,7 @@ pub fn Locale.c() -> Locale {
         missing: false,
         classes: c,
         punct: bsort.number.Punct { point: '.', group: 256 },
+        wide_group: false,
         months,
     }
 }
@@ -144,7 +147,9 @@ pub fn Locale.from_env() -> Locale needs { C, bsort.collate.Raw } {
     }
     loc.utf8 = text_of(C.nl_langinfo(n.codeset), "") == "UTF-8"
     loc.punct.point = single_byte(C.nl_langinfo(n.radix), '.')
-    loc.punct.group = single_byte(C.nl_langinfo(n.thousands), 256)
+    let group = C.nl_langinfo(n.thousands)
+    loc.punct.group = single_byte(group, 256)
+    loc.wide_group = group is .Some(g) && g.len() > 1
     let collate = text_of(C.setlocale(n.collate, .None), "C")
     loc.collates = !is_bytewise(collate)
     loc.hard = collate != "C" && collate != "POSIX"
@@ -213,9 +218,10 @@ priv fn has_weight(text: [u8]) -> bool needs { C } {
 /// levels tie, it compares just those, by code point. And the end of a text counts as the least
 /// weight there is, over and over, so tabs at the end only matter on the last level.
 ///
-/// Two kinds of text have no order there, because `strcoll` goes around in circles: a character
-/// without weight that comes after a tab, and a letter that sorts as several at the very end, next to
-/// the same text spelled out with a tab after it (`aß` < `ass⇥` < `aSS` < `aß`).
+/// Not all of that is worth following, or can be. A character without weight that comes after a tab
+/// makes `strcoll` go around in circles. And after a letter with several weights on a level (`ß`,
+/// and `é` for its accent) the end of a text counts as less than a tab, not as much: `é` < `É` <
+/// `é⇥`, but also `aß` < `ass⇥` < `aSS` < `aß`.
 pub fn Locale.push_order(l: Locale, text: [u8], mut scratch: std.bytes.Bytes, mut out: std.bytes.Bytes) needs { C } {
     if !l.gappy { return push_key(text, mut scratch, mut out) }
     let n = text.len()
