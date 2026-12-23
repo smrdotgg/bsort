@@ -1,8 +1,12 @@
 /// Collation keys that order exactly as `strcoll` does, built from the C library's own tables.
 ///
-/// `strxfrm` is meant for this, but in glibc the two disagree. Where a character that sorts
-/// backwards on some level (digits and punctuation, on level two) is followed by one that doesn't,
-/// `strcoll` loses the one before it. GNU `sort` compares with `strcoll`, so these keys lose it too.
+/// `strxfrm` is meant for this, but in glibc the two disagree about characters that sort backwards
+/// on some level, as digits and punctuation do on level two. GNU `sort` compares with `strcoll`, so
+/// these keys do what that does with a run of them:
+///
+/// - If a character follows that doesn't sort backwards, the last but one in the run is lost.
+/// - All but the last are looked up from where the last weight before the run was. If characters
+///   without a weight on that level are in between, the wrong ones get counted.
 ///
 /// glibc hands out its tables through `nl_langinfo`. Every string is a list of elements, mostly one
 /// per character. An element has one weight per level, and a string's key is its weights level by
@@ -49,9 +53,18 @@ const NEGATIVE: u32 = 0x8000_0000
 @inline(always) @overflow(wrap)
 fn negated(x: u32) -> u64 { (0 - x).to_u64() }
 
+/// Weights of ASCII characters come first, and this is plenty for them.
+const ASCII_WEIGHTS: u64 = 1 << 12
+
 /// Copies the tables of the locale in force. `.None` if the C library keeps none, or if they turn
 /// out not to order things the way it does.
-pub fn Tables.load() -> Option<Tables> needs { Raw } {
+pub fn Tables.load() -> Option<Tables> needs { Raw } { copy_tables(false) }
+
+/// The same, but only good for ASCII, which takes a hundredth of the tables. `.None` also if that
+/// isn't enough.
+pub fn Tables.load_ascii() -> Option<Tables> needs { Raw } { copy_tables(true) }
+
+priv fn copy_tables(ascii: bool) -> Option<Tables> needs { Raw } {
     if !(std.os.target() is .Linux) { return .None }
     let levels = Raw.item(ITEMS) & 0xFFFF_FFFF
     if levels == 0 || levels > MAX_LEVELS { return .None }
@@ -63,15 +76,18 @@ pub fn Tables.load() -> Option<Tables> needs { Raw } {
         levels,
         rules: copied(at[0], if at[1] > at[0] { std.num.min(at[1] - at[0], levels * MAX_SECTIONS) } else { levels }),
         table: copied(at[1], 1024),
-        weights: copied(at[2], at[3] - at[2]),
+        weights: copied(at[2], if ascii { std.num.min(at[3] - at[2], ASCII_WEIGHTS) } else { at[3] - at[2] }),
         extra: copied(at[3], at[4] - at[3]),
-        indirect: copied(at[4], at[5] - at[4]),
+        indirect: copied(at[4], if ascii { 0 } else { at[5] - at[4] }),
         simple: [false; 256],
         ascii: [[0; 4]; 128],
         back: [[false; 4]; 128],
     }
-    for c in 1..128 { t.prepare(c.to_u8()) }
-    if t.agrees() { .Some(t) } else { .None }
+    for c in 1..128u64 {
+        t.prepare(c.to_u8())
+        if ascii && !t.simple[c] { return .None }
+    }
+    if t.agrees(ascii) { .Some(t) } else { .None }
 }
 
 /// The `n` bytes at the address `from`, and 16 more.
@@ -88,6 +104,8 @@ priv fn Tables.prepare(mut t: Tables, c: u8) {
     let one: [u8; 1] = [c]
     let at: u64 = 0
     let e = t.element(one, mut at)
+    // Four short weights end well before this.
+    if (e & 0xFF_FFFF).to_u64() + 32 > t.weights.len() { return }
     for level in 0..t.levels {
         let (from, n) = t.weight(e, level)
         if n > 3 { return }
@@ -213,25 +231,35 @@ priv fn push_weight(w: u32, mut out: std.bytes.Bytes) {
     if n > 2 { out.push_byte(((w >> 16) & 0xFF).to_u8()) }
 }
 
+/// How many of `n` backward characters come after the last one.
+@inline
+priv fn looked_up(n: u64, ends: bool) -> u64 { if ends { n - 1 } else if n > 2 { n - 2 } else { 0 } }
+
 /// Appends one level of an ASCII string.
 priv fn Tables.push_ascii(t: Tables, d: [u8], level: u64, mut out: std.bytes.Bytes) {
     let n = d.len()
     let i: u64 = 0
+    // Where a run is looked up from.
+    let base: u64 = 0
     while i < n {
         let c = (d[i] & 127).to_u64()
         if !t.back[c][level] {
             push_weight(t.ascii[c][level], mut out)
             i += 1
+            if t.ascii[c][level] >> 24 != 0 { base = i }
             continue
         }
         let j = i + 1
         while j < n && t.back[(d[j] & 127).to_u64()][level] { j += 1 }
-        let k = j
-        while k > i {
+        push_weight(t.ascii[(d[j - 1] & 127).to_u64()][level], mut out)
+        let k = looked_up(j - i, j == n)
+        while k > 0 {
             k -= 1
-            if k + 2 != j || j == n { push_weight(t.ascii[(d[k] & 127).to_u64()][level], mut out) }
+            push_weight(t.ascii[(d[base + k] & 127).to_u64()][level], mut out)
         }
-        i = j
+        if j < n { push_weight(t.ascii[(d[j] & 127).to_u64()][level], mut out) }
+        i = j + 1
+        base = i
     }
 }
 
@@ -270,15 +298,20 @@ priv fn Tables.push_mixed(t: Tables, d: [u8], mut s: Scratch, mut out: std.bytes
     for level in 0..t.levels {
         s.order.clear()
         let i: u64 = 0
+        let base: u64 = 0
         while i < n {
             let j = i
             while j < n && t.is_backward(s.elements[j], level) { j += 1 }
-            let k = j
-            while k > i {
-                k -= 1
-                if k + 2 != j || j == n { s.order.push(s.elements[k]) }
+            if j > i {
+                s.order.push(s.elements[j - 1])
+                let k = looked_up(j - i, j == n)
+                while k > 0 {
+                    k -= 1
+                    s.order.push(s.elements[base + k])
+                }
             }
             if j < n { s.order.push(s.elements[j]) }
+            if j > i || (j < n && t.weight(s.elements[j], level).1 > 0) { base = j + 1 }
             i = j + 1
         }
         let position = t.rules.byte(level) & POSITION != 0
@@ -306,25 +339,29 @@ const PROBES: [str; 26] = [
 ]
 
 /// Whether the keys order the probes the way the C library does.
-priv fn Tables.agrees(t: Tables) -> bool needs { Raw } {
+priv fn Tables.agrees(t: Tables, ascii: bool) -> bool needs { Raw } {
     let s = Scratch.new()
     let texts: Vec<std.bytes.Bytes> = []
     let keys: Vec<std.bytes.Bytes> = []
+    let order: Vec<u64> = []
     for p in PROBES {
         let text = std.bytes.Bytes.new()
         text.push_str(p)
+        if ascii && !std.bytes.is_ascii(text.view_of()) { continue }
         let key = std.bytes.Bytes.new()
         t.push_key(text.view_of(), false, mut s, mut key)
         text.push_byte(0)
+        order.push(texts.len())
         texts.push(text)
         keys.push(key)
     }
-    for i in 0..texts.len() {
-        for j in 0..i {
-            let c = Raw.strcoll(texts[i].view_of(), texts[j].view_of())
-            let want: std.Ordering = if c < 0 { .Less } else if c > 0 { .Greater } else { .Equal }
-            if std.bytes.cmp(keys[i].view_of(), keys[j].view_of()) != want { return false }
-        }
+    order.sort_by { a, b => std.bytes.cmp(keys[a].view_of(), keys[b].view_of()) }
+    for i in 1..order.len() {
+        let a = order[i - 1]
+        let b = order[i]
+        let same = std.bytes.eq(keys[a].view_of(), keys[b].view_of())
+        let c = Raw.strcoll(texts[a].view_of(), texts[b].view_of())
+        if c > 0 || (c == 0) != same { return false }
     }
     true
 }

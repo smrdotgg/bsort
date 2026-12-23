@@ -31,7 +31,7 @@ priv fn run(program: std.bytes.Bytes) -> u8 needs { std.os.Libc, std.tasks.Tasks
     match bsort.cli.read(program, arguments(), move locale)? {
         .Help => show(bsort.help.text(bsort.fault.text_of(program.view_of())))?
         .Version => show(bsort.help.VERSION)?
-        .Sort { options } => sort(options, program)?
+        .Sort { options } => sort(move options, program)?
     }
 }
 
@@ -40,12 +40,14 @@ priv fn show(text: str) -> u8 needs { std.os.Libc } fails { bsort.fault.Fault } 
     0
 }
 
-priv fn sort(o: bsort.cli.Options, program: std.bytes.Bytes) -> u8 needs { std.os.Libc, std.tasks.Tasks, std.sys.Process, std.sys.ProcSys, bsort.locale.C, bsort.posix.Calls } fails { bsort.fault.Fault } {
-    let p = o.plan
-    let workers = std.num.min(o.workers ?? std.u64.MAX, std.tasks.Tasks.width())
-    let r = bsort.input.Reader.new(o.files, p.delim, p.locale.utf8)
+priv fn sort(move o: bsort.cli.Options, program: std.bytes.Bytes) -> u8 needs { std.os.Libc, std.tasks.Tasks, std.sys.Process, std.sys.ProcSys, bsort.locale.C, bsort.collate.Raw, bsort.posix.Calls } fails { bsort.fault.Fault } {
+    // Asking the task pool instead would start it.
+    let workers = std.num.min(o.workers ?? std.u64.MAX, std.os.cpu_count())
+    let utf8 = o.plan.locale.utf8
+    if o.check != .No || o.merge { o.plan.locale.prepare(.None) }
     if o.check != .No {
-        match bsort.check.check(p, mut r, workers)? {
+        let r = bsort.input.Reader.new(o.files, o.plan.delim, utf8)
+        match bsort.check.check(o.plan, mut r, workers)? {
             .None => return 0
             .Some(found) => {
                 if o.check == .Report {
@@ -64,20 +66,20 @@ priv fn sort(o: bsort.cli.Options, program: std.bytes.Bytes) -> u8 needs { std.o
     for f in o.files {
         if std.bytes.eq(f.view_of(), "-") { continue }
         if try { bsort.posix.can_read(f.view_of())? } is .Err(e) {
-            return fail bsort.fault.Fault.io("cannot read", bsort.fault.name(f.view_of(), p.locale.utf8), e)
+            return fail bsort.fault.Fault.io("cannot read", bsort.fault.name(f.view_of(), utf8), e)
         }
     }
-    let output = if o.output is .Some(name) { open_output(name.view_of(), p.locale.utf8)? } else { 1 }
+    let output = if o.output is .Some(name) { open_output(name.view_of(), utf8)? } else { 1 }
     let budget = std.num.max(o.memory ?? bsort.memory.available() / 10 * 6, LEAST_MEMORY)
     if o.debug {
-        let sorted = sort_all(o, budget, workers, bsort.sink.Sink.memory(std.bytes.Bytes.new()), -1)?
+        let sorted = sort_all(mut o, budget, workers, bsort.sink.Sink.memory(std.bytes.Bytes.new()), -1)?
         let out = std.bytes.Bytes.new()
         for w in o.warnings { bsort.fault.Fault.new(w.clone()).print(program.view_of()) }
         let d = sorted.memory.view_of()
         let from: u64 = 0
         while from < d.len() {
-            let to = std.bytes.find_byte(d, from, d.len(), p.delim)
-            bsort.debug.push_line(p, d[from..to], mut out)
+            let to = std.bytes.find_byte(d, from, d.len(), o.plan.delim)
+            bsort.debug.push_line(o.plan, d[from..to], mut out)
             from = to + 1
         }
         match try { std.os.write_raw_all(output, out.view_of())? } {
@@ -85,7 +87,7 @@ priv fn sort(o: bsort.cli.Options, program: std.bytes.Bytes) -> u8 needs { std.o
             .Err(e) => return fail write_failed(o, e, out.len())
         }
     }
-    let _ = sort_all(o, budget, workers, bsort.sink.Sink.file(output), output)?
+    let _ = sort_all(mut o, budget, workers, bsort.sink.Sink.file(output), output)?
     0
 }
 
@@ -122,29 +124,31 @@ priv fn empty(output: i32) needs { std.os.Libc } {
 }
 
 /// Sorts or merges all inputs into `out`, which ends in the file `output` if that isn't negative.
-priv fn sort_all(o: bsort.cli.Options, budget: u64, workers: u64, move out: bsort.sink.Sink, output: i32) -> bsort.sink.Sink needs { std.os.Libc, std.tasks.Tasks, std.sys.Process, std.sys.ProcSys, bsort.locale.C } fails { bsort.fault.Fault } {
-    let p = o.plan
+priv fn sort_all(mut o: bsort.cli.Options, budget: u64, workers: u64, move out: bsort.sink.Sink, output: i32) -> bsort.sink.Sink needs { std.os.Libc, std.tasks.Tasks, std.sys.Process, std.sys.ProcSys, bsort.locale.C, bsort.collate.Raw } fails { bsort.fault.Fault } {
     if o.merge { return merge_all(o, budget, workers, move out, output)? }
-    let r = bsort.input.Reader.new(o.files, p.delim, p.locale.utf8)
+    let delim = o.plan.delim
+    let utf8 = o.plan.locale.utf8
+    let r = bsort.input.Reader.new(o.files, delim, utf8)
     for f in o.files {
         if std.bytes.eq(f.view_of(), "-") && try { bsort.input.look(0)? } is .Err(e) { return fail bsort.fault.Fault.io("stat failed", "-", e) }
     }
     let size = r.size() ?? FIRST_READ
     let b = bsort.input.Batch.new(std.num.min(size, budget) + bsort.record.PAD)
-    let store = bsort.store.Store.new(o.temp_dirs, o.compress, budget, p.delim, p.locale.utf8)
+    let store = bsort.store.Store.new(o.temp_dirs, o.compress, budget, delim, utf8)
     loop {
         r.fill(mut b, budget)?
+        o.plan.locale.prepare(if b.done && store.runs.is_empty() { .Some(b.data.view_range(0, b.used)) } else { .None })
         if b.done && store.runs.is_empty() {
             empty(output)
-            match try { bsort.engine.sort(p, b.data.view_of(), b.used, b.lines, workers, move out)? } {
+            match try { bsort.engine.sort(o.plan, b.data.view_of(), b.used, b.lines, workers, move out)? } {
                 .Ok(s) => return s
                 .Err(e) => return fail write_failed(o, e, b.used)
             }
         }
-        let whole = b.whole(p.delim)
+        let whole = b.whole(delim)
         if whole > 0 {
             store.begin()?
-            store = finish_run(o, budget, try { bsort.engine.sort(p, b.data.view_of(), whole, b.lines, workers, bsort.sink.Sink.run(move store))? }, b.lines)?
+            store = finish_run(o, budget, try { bsort.engine.sort(o.plan, b.data.view_of(), whole, b.lines, workers, bsort.sink.Sink.run(move store))? }, b.lines)?
             b.drop_front(whole)
         }
         if b.done { break }

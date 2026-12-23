@@ -145,7 +145,6 @@ pub fn Locale.from_env() -> Locale needs { C, bsort.collate.Raw } {
     let collate = text_of(C.setlocale(n.collate, .None), "C")
     loc.collates = !is_bytewise(collate)
     loc.hard = collate != "C" && collate != "POSIX"
-    if loc.collates { loc.tables = bsort.collate.Tables.load() }
     loc.gappy = loc.collates && std.os.macos()
     if loc.gappy {
         let end: u64 = if loc.utf8 { 128 } else { 256 }
@@ -164,6 +163,16 @@ pub fn Locale.from_env() -> Locale needs { C, bsort.collate.Raw } {
         loc.months[i] = move m
     }
     loc
+}
+
+/// Text up to this size is worth a look to see if it is all ASCII.
+const SMALL: u64 = 1 << 16
+
+/// Gets what it takes to make collation keys, for `text` if that is all there is.
+pub fn Locale.prepare(mut l: Locale, text: Option<[u8]>) needs { bsort.collate.Raw } {
+    if !l.collates || l.tables.is_some() { return }
+    if text is .Some(d) && d.len() <= SMALL && std.bytes.is_ascii(d) { l.tables = bsort.collate.Tables.load_ascii() }
+    if l.tables.is_none() { l.tables = bsort.collate.Tables.load() }
 }
 
 /// Appends the collation key of `text`, which holds no NUL but is followed by one.

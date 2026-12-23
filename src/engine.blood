@@ -36,11 +36,10 @@ pub fn sort(p: bsort.key.Plan, d: [u8], n: u64, lines: u64, workers: u64, move o
         .None => if p.locale.gappy && n >= MIN_SHARE { bsort.collate.Alphabet.of_macos(p.locale, d, p.delim, sample) } else { bsort.collate.Alphabet.none() }
     }
     let level = bsort.level.Level.first(p, al, d, sample)
-    let pools = std.tasks.run_workers(w) { i =>
-        let q = bsort.level.Pool.new(lines / w + lines / w / 8)
-        let place = bsort.level.Placer.new()
-        place.place_text(p, al, level, d, cuts[i], cuts[i + 1], mut q)
-        q
+    let pools: Vec<bsort.level.Pool> = []
+    // Even one task would start the task pool, which takes longer than a small sort.
+    if w == 1 { pools.push(fill_pool(p, al, level, d, 0, n, lines)) } else {
+        pools = std.tasks.run_workers(w) { i => fill_pool(p, al, level, d, cuts[i], cuts[i + 1], lines / w + lines / w / 8) }
     }
     let count: u64 = 0
     for q in pools { count += q.total() }
@@ -48,6 +47,14 @@ pub fn sort(p: bsort.key.Plan, d: [u8], n: u64, lines: u64, workers: u64, move o
     arrange(p, al, d, 0, count, w, 0, mut rounds, mut pieces)
     if p.backwards { pieces.reverse() }
     emit(p, al, d, rounds, pieces, w, move out)?
+}
+
+/// Splits the lines of `d[from..to]`, about `lines` of them.
+priv fn fill_pool(p: bsort.key.Plan, al: bsort.collate.Alphabet, level: bsort.level.Level, d: [u8], from: u64, to: u64, lines: u64) -> bsort.level.Pool needs { bsort.locale.C } {
+    let q = bsort.level.Pool.new(lines)
+    let place = bsort.level.Placer.new()
+    place.place_text(p, al, level, d, from, to, mut q)
+    q
 }
 
 /// Where to cut the text into `w` shares of whole lines, about equal in bytes.
