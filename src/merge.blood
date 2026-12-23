@@ -179,6 +179,7 @@ priv fn work(p: bsort.key.Plan, store: bsort.store.Store, parts: Vec<Part>, cuts
 }
 
 /// Why a merge stopped. `input` is the stream that couldn't be read, if it wasn't the output.
+@derive(Copy)
 pub struct Stuck { pub errno: std.os.Errno, pub input: Option<u64> }
 
 /// Sorted lines read a buffer at a time.

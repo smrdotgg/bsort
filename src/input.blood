@@ -81,13 +81,16 @@ pub fn look(raw: i32) -> std.sys.CStat needs { std.os.Libc } fails { std.os.Errn
     st?
 }
 
+/// Whether `s` is about a file on disk rather than a pipe or device.
+pub fn is_regular(s: std.sys.CStat) -> bool { std.sys.stat_mode(s) & S_IFMT == S_IFREG }
+
 /// Where reading starts and how much a regular file holds from there. Anything else holds 0.
 pub fn extent(raw: i32) -> (u64, u64) needs { std.os.Libc } {
     let fd = std.os.from_raw(raw)
     let st = try { fd.fstat()? }
     let at = try { fd.lseek(0, std.os.SEEK_CUR)? }
     let _ = std.os.into_raw(move fd)
-    if st is .Ok(s) && at is .Ok(from) && std.sys.stat_mode(s) & S_IFMT == S_IFREG {
+    if st is .Ok(s) && at is .Ok(from) && is_regular(s) {
         let size = std.num.max(std.sys.stat_size(s), 0).to_u64()
         return (from, if size > from { size - from } else { 0 })
     }
@@ -101,7 +104,7 @@ pub fn Reader.size(r: Reader) -> Option<u64> needs { std.os.Libc } {
     for f in r.files {
         let size = if std.bytes.eq(f.view_of(), "-") { extent(0).1 } else {
             match try { std.os.stat_bytes(f.view_of())? } {
-                .Ok(s) => if std.sys.stat_mode(s) & S_IFMT == S_IFREG { std.num.max(std.sys.stat_size(s), 0).to_u64() } else { 0 }
+                .Ok(s) => if is_regular(s) { std.num.max(std.sys.stat_size(s), 0).to_u64() } else { 0 }
                 .Err(_) => 0
             }
         }

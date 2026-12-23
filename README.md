@@ -18,12 +18,19 @@ curl -fsSL https://raw.githubusercontent.com/smrdotgg/bsort/main/install.sh | su
 
 The archives and their checksums are on the [releases page](https://github.com/smrdotgg/bsort/releases). Linux needs glibc 2.34 or later: Ubuntu 22.04, Debian 12, Fedora 35, RHEL 9, Amazon Linux 2023. There is no build for Intel Macs, Alpine or Windows.
 
-Then use it as you would `sort`:
+Use it as you would `sort`:
 
 ```sh
 bsort access.log | uniq -c | bsort -rn | head
-alias sort=bsort
 ```
+
+Or make it your `sort`, in scripts and Makefiles too. This works wherever that folder comes before `/usr/bin` in your `PATH`:
+
+```sh
+ln -s bsort ~/.local/bin/sort
+```
+
+To go back, remove that link. On a Mac, note that the `sort` that comes with it is Apple's: bsort takes GNU's options, as `gsort` from Homebrew does.
 
 ## Benchmarks
 
@@ -80,8 +87,7 @@ Every push is tested on Linux x64, Linux arm64 and macOS:
 
 What differs:
 
-- `--version` says bsort, and messages are in English whatever the locale.
-- On x64, GNU sort takes the byte 0x80 for a thousands separator when the locale has none, so `-n` reads `1\x803` as 13. bsort reads 1, as GNU sort does on arm64. In valid UTF-8 that byte never follows a digit.
+- `--version` says `bsort 0.1.0 (compatible with GNU coreutils 9.4)`, and messages are in English whatever the locale.
 - When a program given to `--compress-program` fails, bsort says so. GNU sort can stop without a word.
 - On macOS, texts that differ only in tabs at the end can come out in another order when they also have accents or letters like `ß`. The C library puts some of those in circles, so there isn't always a right order to match. GNU sort also gives up there on text that isn't valid UTF-8, which bsort sorts.
 

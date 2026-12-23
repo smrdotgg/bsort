@@ -34,7 +34,7 @@ jobs:
         if: github.ref_type == 'tag'
         run: |
           grep -q "version: \"${GITHUB_REF_NAME#v}\"" package.blood
-          grep -q "\"bsort ${GITHUB_REF_NAME#v}\\\\n\"" src/help.blood
+          grep -q "\"bsort ${GITHUB_REF_NAME#v} (" src/help.blood
       - env:
           CPU: ${{ matrix.cpu }}
         run: |

@@ -35,6 +35,8 @@ SHELL_CASES = [
     "seq 3000 | sort -S 10k --compress-program=gzip", "seq 3000 | sort -S 10k --compress-program=./late", "seq 3000 | sort -S 10k --compress-program=./badd", "seq 3000 | sort -S 10k --batch-size=2 --compress-program=./tr",
     "TMPDIR=/nope sort f", "TMPDIR= sort f", "sort -T /nope f", "chmod 0 locked; sort locked", "sort f | head -1", "yes | head -100000 | sort | head -1", "LC_ALL=nope sort f2", "LC_ALL=nope sort --debug f2",
     "chmod 640 f; sort f -o f; ls -l f | cut -c1-10", "ln -s f to; sort -o to f2; ls -l to | cut -c1; cat f",
+    # A file that can't get smaller.
+    """python3 -c "import fcntl, os; fd = os.memfd_create('x', 2); os.write(fd, b'z' * 99); fcntl.fcntl(fd, 1033, 2); os.dup2(fd, 9); os.execvp('sort', ['sort', '-o', '/dev/fd/9', 'f'])" """,
 ] + [
     # Lines of up to 3 MB.
     "perl -e 'print chr(97 + $_ * 7 % 26) x (1 + $_ * 70001 % 3000000), chr 9, $_ % 9, chr 10 for 1..40' | sort " + options + " | cksum"

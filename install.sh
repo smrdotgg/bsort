@@ -51,7 +51,7 @@ main() {
     want=$(sed -n "s/^\([0-9a-f]*\)  bsort-$name.tar.gz\$/\1/p" "$tmp/SHA256SUMS")
     [ -n "$want" ] && [ "$(checksum "$tmp/bsort.tar.gz")" = "$want" ] || fail "the download is damaged: its checksum is wrong"
     tar -xzf "$tmp/bsort.tar.gz" -C "$tmp" bsort
-    version=$("$tmp/bsort" --version 2>"$tmp/error" | head -1) || true
+    version=$("$tmp/bsort" --version 2>"$tmp/error" | head -1 | cut -d" " -f1,2) || true
     [ -n "$version" ] || fail "it doesn't run here: $(head -1 "$tmp/error"). It needs glibc 2.34 or later on Linux, and macOS 15 or later on a Mac"
 
     mkdir -p "$dir"

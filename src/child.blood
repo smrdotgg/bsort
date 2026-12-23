@@ -16,7 +16,7 @@ pub fn pipe() -> (i32, i32) needs { std.sys.ProcSys, std.os.Libc } fails { bsort
             std.os.Libc.fcntl(p.write, F_SETFD, std.os.FD_CLOEXEC)?
         }
     }
-    if made is .Err(e) { return fail bsort.fault.Fault.new("couldn't create a pipe: ${e.message()}") }
+    if made is .Err(e) { return fail bsort.fault.Fault.os("couldn't create a pipe", e) }
     (p.read, p.write)
 }
 
@@ -51,8 +51,8 @@ pub fn Child.start(program: str, undo: bool, from: i32, to: i32) -> Child needs 
     let _ = std.sys.ProcSys.actions_destroy(mut actions)
     let _ = std.sys.ProcSys.attrs_destroy(mut attrs)
     match started {
-        .Ok(code) => if code != 0 { return fail bsort.fault.Fault.new("$FAILED: ${std.os.Errno { code }.message()}") }
-        .Err(e) => return fail bsort.fault.Fault.new("$FAILED: ${e.message()}")
+        .Ok(code) => if code != 0 { return fail bsort.fault.Fault.os(FAILED.clone(), std.os.Errno { code }) }
+        .Err(e) => return fail bsort.fault.Fault.os(FAILED.clone(), e)
     }
     Child { pid: pid.value, program: program.clone() }
 }

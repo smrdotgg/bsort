@@ -253,6 +253,7 @@ priv fn Reading.add_old_key(mut r: Reading, d: [u8], end: Option<std.bytes.Bytes
 priv fn incompatible(letters: str) -> bsort.fault.Fault { bsort.fault.Fault.new("options '-$letters' are incompatible") }
 
 /// The value of a size or count, or which way it is wrong.
+@derive(Copy)
 priv enum Amount { Fine { n: u64 }, Invalid, Suffix, Huge }
 
 /// `percent` of `n`, or the largest number if that is more.

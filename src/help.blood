@@ -1,7 +1,8 @@
 /// What `--help` and `--version` print.
 namespace bsort.help
 
-pub const VERSION: str = "bsort 0.1.0\n"
+/// Scripts look for GNU coreutils in this.
+pub const VERSION: str = "bsort 0.1.0 (compatible with GNU coreutils 9.4)\n"
 
 pub fn text(program: str) -> str {
     "Usage: $program [OPTION]... [FILE]...\n$BODY"

@@ -36,7 +36,7 @@ priv fn run(program: std.bytes.Bytes) -> u8 needs { std.os.Libc, std.tasks.Tasks
 }
 
 priv fn show(text: str) -> u8 needs { std.os.Libc } fails { bsort.fault.Fault } {
-    if try { std.os.write_raw_all(1, text)? } is .Err(e) { return fail bsort.fault.Fault.new("write error: ${e.message()}") }
+    if try { std.os.write_raw_all(1, text)? } is .Err(e) { return fail bsort.fault.Fault.os("write error", e) }
     0
 }
 
@@ -83,11 +83,16 @@ priv fn sort(move o: bsort.cli.Options, program: std.bytes.Bytes) -> u8 needs { 
             from = to + 1
         }
         match try { std.os.write_raw_all(output, out.view_of())? } {
-            .Ok(_) => return 0
+            .Ok(_) => {}
             .Err(e) => return fail write_failed(o, e, out.len())
         }
+    } else {
+        let _ = sort_all(mut o, budget, workers, bsort.sink.Sink.file(output), output)?
     }
-    let _ = sort_all(mut o, budget, workers, bsort.sink.Sink.file(output), output)?
+    // Some disks only tell here that they are full. An output that was never open got nothing.
+    if try { std.os.close(std.os.from_raw(output))? } is .Err(e) && e.code != std.os.EBADF {
+        return fail bsort.fault.Fault.os("write error", e)
+    }
     0
 }
 
@@ -115,12 +120,17 @@ priv fn open_output(name: [u8], utf8: bool) -> i32 needs { std.os.Libc } fails {
     }
 }
 
-/// Empties an output file once nothing more is read. Pipes and devices don't mind.
-priv fn empty(output: i32) needs { std.os.Libc } {
+/// Empties an output file once nothing more is read. Pipes and devices have nothing to empty.
+priv fn empty(o: bsort.cli.Options, output: i32) needs { std.os.Libc } fails { bsort.fault.Fault } {
     if output <= 2 { return }
     let fd = std.os.from_raw(output)
-    let _ = try { std.os.ftruncate(mut fd, 0)? }
+    let done = try { std.os.ftruncate(mut fd, 0)? }
     let _ = std.os.into_raw(move fd)
+    if done is .Err(e) {
+        let st = try { bsort.input.look(output)? }
+        if st is .Ok(s) && !bsort.input.is_regular(s) { return }
+        return fail bsort.fault.Fault.io(output_name(o), "error truncating", e)
+    }
 }
 
 /// Sorts or merges all inputs into `out`, which ends in the file `output` if that isn't negative.
@@ -139,7 +149,7 @@ priv fn sort_all(mut o: bsort.cli.Options, budget: u64, workers: u64, move out: 
         r.fill(mut b, budget)?
         o.plan.locale.prepare(if b.done && store.runs.is_empty() { .Some(b.data.view_range(0, b.used)) } else { .None })
         if b.done && store.runs.is_empty() {
-            empty(output)
+            empty(o, output)?
             match try { bsort.engine.sort(o.plan, b.data.view_of(), b.used, b.lines, workers, move out)? } {
                 .Ok(s) => return s
                 .Err(e) => return fail write_failed(o, e, b.used)
@@ -154,7 +164,7 @@ priv fn sort_all(mut o: bsort.cli.Options, budget: u64, workers: u64, move out: 
         if b.done { break }
     }
     b.data = std.bytes.Bytes.new()
-    empty(output)
+    empty(o, output)?
     merge_store(o, move store, budget, workers, move out)?
 }
 
@@ -190,7 +200,7 @@ priv fn merge_all(o: bsort.cli.Options, budget: u64, workers: u64, move out: bso
     if o.files.len() <= most && !shared {
         let raws = open_some(o.files, 0, most, p.locale.utf8)?
         if raws.len() == o.files.len() {
-            empty(output)
+            empty(o, output)?
             return merge_files(o, raws, 0, budget, move out)?
         }
         for r in raws { bsort.input.close_raw(r) }
@@ -204,7 +214,7 @@ priv fn merge_all(o: bsort.cli.Options, budget: u64, workers: u64, move out: bso
         store = finish_run(o, budget, .Ok(merge_files(o, raws, i, budget, bsort.sink.Sink.run(move store))?), 0)?
         i += n
     }
-    empty(output)
+    empty(o, output)?
     merge_store(o, move store, budget, workers, move out)?
 }
 

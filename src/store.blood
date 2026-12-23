@@ -56,7 +56,7 @@ pub fn nameless(dir: [u8], utf8: bool) -> i32 needs { std.os.Libc, std.sys.Proce
             }
             .Err(e) => {
                 if e.code != std.os.EEXIST {
-                    return fail bsort.fault.Fault.new("cannot create temporary file in ${bsort.fault.quote_name(dir, utf8)}: ${e.message()}")
+                    return fail bsort.fault.Fault.os("cannot create temporary file in ${bsort.fault.quote_name(dir, utf8)}", e)
                 }
                 n += 1
             }

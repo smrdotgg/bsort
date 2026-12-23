@@ -1,7 +1,8 @@
 /// Messages for things that go wrong, and the quoting GNU tools use in them.
 namespace bsort.fault
 
-priv struct Line { text: str, named: bool }
+/// `errno` is why, to be put in words after the text.
+priv struct Line { text: str, named: bool, errno: Option<std.os.Errno> }
 
 /// Why the run ends early. Printed as it is, one line per entry.
 pub struct Fault { priv lines: Vec<Line>, pub code: u8 }
@@ -9,17 +10,17 @@ pub struct Fault { priv lines: Vec<Line>, pub code: u8 }
 /// The exit code for trouble. Out-of-order input with `-c` exits with 1.
 pub const TROUBLE: u8 = 2
 
-pub fn Fault.new(move text: str) -> Fault { Fault { lines: [Line { text, named: true }], code: TROUBLE } }
+pub fn Fault.new(move text: str) -> Fault { Fault { lines: [Line { text, named: true, errno: .None }], code: TROUBLE } }
 
 /// Adds a line that starts with the program's name.
 pub fn Fault.also(move f: Fault, move text: str) -> Fault {
-    f.lines.push(Line { text, named: true })
+    f.lines.push(Line { text, named: true, errno: .None })
     f
 }
 
 /// Adds a bare line.
 pub fn Fault.plain(move f: Fault, move text: str) -> Fault {
-    f.lines.push(Line { text, named: false })
+    f.lines.push(Line { text, named: false, errno: .None })
     f
 }
 
@@ -34,9 +35,17 @@ pub fn Fault.exit(move f: Fault, code: u8) -> Fault {
 }
 
 /// An operation on a named file that failed.
-pub fn Fault.io(what: str, name: str, e: std.os.Errno) -> Fault { Fault.new("$what: $name: ${e.message()}") }
+pub fn Fault.io(what: str, name: str, e: std.os.Errno) -> Fault { Fault.os("$what: $name", e) }
 
-pub fn Fault.print(f: Fault, program: [u8]) needs { std.os.Libc } {
+/// Something the system refused to do.
+pub fn Fault.os(move text: str, e: std.os.Errno) -> Fault { Fault { lines: [Line { text, named: true, errno: .Some(e) }], code: TROUBLE } }
+
+/// The usual words for an error. The C library knows some that the standard library doesn't.
+priv fn reason(e: std.os.Errno) -> str needs { bsort.locale.C } {
+    if e.name() == "" && bsort.locale.C.strerror(e.code) is .Some(s) { s.to_str() ?? e.message() } else { e.message() }
+}
+
+pub fn Fault.print(f: Fault, program: [u8]) needs { std.os.Libc, bsort.locale.C } {
     let out = std.bytes.Bytes.new()
     for l in f.lines {
         if l.named {
@@ -44,6 +53,10 @@ pub fn Fault.print(f: Fault, program: [u8]) needs { std.os.Libc } {
             out.push_str(": ")
         }
         out.push_str(l.text)
+        if l.errno is .Some(e) {
+            out.push_str(": ")
+            out.push_str(reason(e))
+        }
         out.push_byte('\n')
     }
     std.os.write_stderr(out.view_of())

@@ -4,6 +4,7 @@ namespace bsort.locale
 pub shareable extern service C {
     fn setlocale(category: i32, name: Option<std.ffi.CStr>) -> Option<std.ffi.CStr> = "setlocale";
     fn nl_langinfo(item: i32) -> Option<std.ffi.CStr> = "nl_langinfo";
+    fn strerror(code: i32) -> Option<std.ffi.CStr> = "strerror";
     fn strxfrm(@ptr mut out: [u8], @ptr text: [u8], room: std.ffi.CSize) -> std.ffi.CSize = "strxfrm";
     fn isblank(c: i32) -> i32 = "isblank";
     fn isprint(c: i32) -> i32 = "isprint";
@@ -15,6 +16,7 @@ pub shareable extern service C {
 }
 
 /// The C library's numbers for things, which glibc and macOS chose differently.
+@derive(Copy)
 priv struct Codes { ctype: i32, collate: i32, all: i32, month: i32, radix: i32, thousands: i32, codeset: i32 }
 
 priv fn codes() -> Codes {
@@ -89,7 +91,7 @@ pub fn Locale.c() -> Locale {
         utf8: false,
         missing: false,
         classes: c,
-        punct: bsort.number.Punct { point: '.', group: 256 },
+        punct: bsort.number.Punct { point: '.', group: 256, skip: 256 },
         wide_group: false,
         months,
     }
@@ -119,6 +121,16 @@ priv fn single_byte(s: Option<std.ffi.CStr>, otherwise: u64) -> u64 needs { bsor
     if t.len() == 1 { t.byte(0).to_u64() } else { otherwise }
 }
 
+/// Which byte GNU `sort` passes over between digits when it compares numbers in a locale that has
+/// `group` there, or 256 for nothing.
+///
+/// It keeps `group` as a `char`, and for nothing the number after the largest `char`. Where those
+/// are signed, as on x64 and any Mac, that is the byte 128, and real separators from there on are
+/// negative and match no byte.
+priv fn skipped(group: u64) -> u64 {
+    if group < 128 || (std.os.linux() && std.os.host_arch_raw() is .Some(.Aarch64)) { group } else if group > 255 { 128 } else { 256 }
+}
+
 /// Whether strings in this locale order by their bytes. UTF-8 bytes order like code points, which
 /// is all `C.UTF-8` asks for.
 priv fn is_bytewise(name: str) -> bool {
@@ -130,6 +142,7 @@ pub fn Locale.from_env() -> Locale needs { C, bsort.collate.Raw } {
     let n = codes()
     let known = C.setlocale(n.all, .Some(c"")).is_some()
     let loc = Locale.c()
+    loc.punct.skip = skipped(256)
     if !known {
         loc.missing = true
         return loc
@@ -149,6 +162,7 @@ pub fn Locale.from_env() -> Locale needs { C, bsort.collate.Raw } {
     loc.punct.point = single_byte(C.nl_langinfo(n.radix), '.')
     let group = C.nl_langinfo(n.thousands)
     loc.punct.group = single_byte(group, 256)
+    loc.punct.skip = skipped(loc.punct.group)
     loc.wide_group = group is .Some(g) && g.len() > 1
     let collate = text_of(C.setlocale(n.collate, .None), "C")
     loc.collates = !is_bytewise(collate)

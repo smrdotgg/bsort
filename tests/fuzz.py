@@ -18,7 +18,8 @@ def number(r):
     if kind == 2: digits = "." + digits
     if kind == 3: digits += r.choice(["e", "E"]) + r.choice(["", "+", "-"]) + str(r.randrange(400))
     if kind == 4: digits += r.choice("kKMGTPEZYRQmgi") + r.choice(["", "", "i", "B"])
-    if kind == 5: digits = f"{int(digits[:12]):,}"
+    # The last two are bytes: a no-break space in Latin-1, and what GNU sort can mistake for a separator.
+    if kind == 5: digits = f"{int(digits[:12]):,}".replace(",", r.choice([",", ",", ",", ".", " ", "\udca0", "\udc80"])) + r.choice(["", "", "K", "M"])
     if kind == 6: digits = r.choice(["0x", "0X"]) + "".join(r.choice("0123456789abcF.p") for _ in range(6))
     return r.choice(["", "", "", "-", "+", " ", "  -", "\t"]) + digits
 
@@ -53,8 +54,7 @@ def text(r, sep, end):
     out = end.join(lines)
     if lines and r.random() < 0.8: out += end
     data = out.encode("utf-8", "surrogateescape")
-    # On x64, GNU sort takes 0x80 for a thousands separator where the locale has none.
-    if r.random() < 0.05: data = bytes(r.randrange(256) for _ in range(r.randrange(300))).replace(b"\x80", b"\x81")
+    if r.random() < 0.05: data = bytes(r.randrange(256) for _ in range(r.randrange(300)))
     return data
 
 
