@@ -29,6 +29,20 @@ priv fn code(c: u8) -> u8 {
     55 + (c - below)
 }
 
+/// [[code]] of 32 bytes at once.
+@inline(always)
+priv fn codes(v: simd<u8, 32>) -> simd<u8, 32> {
+    let add = v.wrapping_add(std.simd.u8x32.splat(55))
+    let take = std.simd.u8x32.select(v.in_range(58, 255), std.simd.u8x32.splat(10), std.simd.u8x32.splat(0))
+    take = std.simd.u8x32.select(v.in_range('A', 'Z'), std.simd.u8x32.splat(117), take)
+    take = std.simd.u8x32.select(v.in_range(91, 255), std.simd.u8x32.splat(36), take)
+    take = std.simd.u8x32.select(v.in_range('a', 'z'), std.simd.u8x32.splat(123), take)
+    take = std.simd.u8x32.select(v.in_range(123, 255), std.simd.u8x32.splat(62), take)
+    take = std.simd.u8x32.select(v.in_range('~', '~'), std.simd.u8x32.splat(180), take)
+    take = std.simd.u8x32.select(v.in_range(127, 255), std.simd.u8x32.splat(63), take)
+    add.wrapping_sub(take)
+}
+
 /// Where the file suffix `(\.[A-Za-z~][A-Za-z0-9~]*)*$` starts. It never covers all of `d`.
 priv fn suffix_start(d: [u8]) -> u64 {
     let cut = d.len()
@@ -62,17 +76,229 @@ priv fn encode_runs(d: [u8], mut out: std.bytes.Bytes) {
     out.push_byte(RUN_END)
 }
 
-/// Appends the bytes that order `d` as a version.
-pub fn encode(d: [u8], mut out: std.bytes.Bytes) {
-    let n = d.len()
+/// Appends the bytes that order `d[from..to]` as a version.
+@overflow(wrap)
+pub fn encode(d: [u8], from: u64, to: u64, mut out: std.bytes.Bytes) {
+    let n = to - from
     if n == 0 { out.push_byte(0); return }
-    if d[0] == '.' {
+    if d[from] == '.' {
         if n == 1 { out.push_byte(1); return }
-        if n == 2 && d[1] == '.' { out.push_byte(2); return }
+        if n == 2 && d[from + 1] == '.' { out.push_byte(2); return }
         out.push_byte(3)
-    } else {
-        out.push_byte(4)
+    } else { out.push_byte(NAME) }
+    if n > SHORT || to + 64 > d.len() {
+        let text = d[from..to]
+        encode_runs(text[0..suffix_start(text)], mut out)
+        encode_runs(text, mut out)
+        return
     }
-    encode_runs(d[0..suffix_start(d)], mut out)
-    encode_runs(d, mut out)
+    encode_short(d, from, n, mut out)
+}
+
+/// Versions up to this long are looked at as a whole.
+const SHORT: u64 = 64
+/// The most bytes that takes.
+pub const ROOM: u64 = 2 * (SHORT * 3 + 40)
+
+priv fn encode_short(d: [u8], from: u64, n: u64, mut out: std.bytes.Bytes) {
+    let at = out.len()
+    out.resize(at + ROOM, 0)
+    let used = write_short(d, from, n, std.u64.MAX, mut out.slice_mut(at, at + ROOM))
+    out.truncate(at + used)
+}
+
+/// Writes at least the first `most` of the bytes that [[encode]] appends, if there are so many, to
+/// `out`, which has [[ROOM]]. Returns how many it wrote: zero if [[encode]] has to do it.
+@inline @overflow(wrap)
+pub fn start(d: [u8], from: u64, to: u64, most: u64, mut out: [u8]) -> u64 {
+    let n = to - from
+    if n < 3 || n > SHORT || to + 64 > d.len() || d[from] == '.' { return 0 }
+    out[0] = NAME
+    let rest = out.len() - 1
+    1 + write_short(d, from, n, most - 1, mut out[1..rest + 1])
+}
+
+/// The second to the ninth byte of what [[encode]] makes of `d[a..b]`, big end first, for versions
+/// that start with [[NAME]]. That is a name and the first number, most of the time, and anything
+/// else is refused.
+@inline(always) @overflow(wrap)
+pub fn quick(d: [u8], a: u64, b: u64) -> Option<u64> {
+    if a + 64 > d.len() || a >= b { return .None }
+    let text = std.simd.u8x32.load(d, a)
+    let coded: [u8; 32] = [0; 32]
+    codes(text).store(mut coded, 0)
+    let len = std.num.min(b - a, 32)
+    let numeric = text.in_range('0', '9').bitmask().to_u64() & ((1 << len) - 1)
+    let words = text.in_range('A', 'Z').bitmask().to_u64() | text.in_range('a', 'z').bitmask().to_u64() | text.in_range('~', '~').bitmask().to_u64()
+    let dots = text.in_range('.', '.').bitmask().to_u64()
+    // The name, up to where the first number starts.
+    let n = std.num.min(numeric.trailing_zeros(), len)
+    let m = n & 7
+    let number = std.bytes.load_u64_le(d, a + m)
+    let size = (~(numeric >> m)).trailing_zeros()
+    let digits = if size >= 8 { number } else { number & ((1 << (8 * size)) - 1) }
+    let name = std.bytes.load_u64_le(coded, 0)
+    let used = m + 2 + size
+    let next = m + size
+    // More of the text, if there is room for it.
+    let gap = if used < 8 { 8 - used } else { 0 }
+    let rest = if used < 8 { std.bytes.load_u64_le(coded, next & 15) << (8 * (used & 7)) } else { 0 }
+    let both = (name & ((1 << (8 * m)) - 1)) | (RUN_END.to_u64() << (8 * m)) | ((size << (8 * m)) << 8) | ((digits << (8 * m)) << 16) | rest
+    // A number that fills all of what was loaded may go on.
+    let plain = n >= 8 || (n < len && next < 32 && number & 0xFF != '0' && next + gap <= len && (numeric >> next) & ((1 << gap) - 1) == 0)
+    // A name can't start with a dot, and what might be a suffix has to come later.
+    if !plain || dots & ((words >> 1) | 1) & 0x3FF != 0 { return .None }
+    .Some((if n >= 8 { name } else { both }).swap_bytes())
+}
+
+/// What most versions start with.
+pub const NAME: u8 = 4
+
+/// The eight bytes from `from` on of what [[encode]] makes of `d[a..b]`, big end first and with
+/// zeros after the last byte, and where that byte is if it's one of them. `room` is overwritten, and
+/// so is `spare` by long ones.
+@inline @overflow(wrap)
+pub fn part(d: [u8], a: u64, b: u64, from: u64, mut room: std.bytes.Bytes, mut spare: std.bytes.Bytes) -> (u64, u64) {
+    if room.len() < ROOM + from { room.resize(ROOM + from, 0) }
+    let used = start(d, a, b, from + 8, mut room.slice_mut(0, ROOM))
+    if used > 0 { return (bsort.record.chunk(room.view_of(), from, used), used) }
+    spare.clear()
+    encode(d, a, b, mut spare)
+    used = spare.len()
+    spare.resize(used + bsort.record.PAD, 0)
+    (bsort.record.chunk(spare.view_of(), from, used), used)
+}
+
+/// What stands between the first numbers of a version. Versions that have the same there go by
+/// those numbers, whatever follows.
+@derive(Copy)
+pub struct Frame {
+    /// The first eight bytes before each number, or the last eight before the first, and how many
+    /// bytes there are.
+    words: [u64; 4]
+    lens: [u64; 4]
+    /// How many numbers that covers.
+    pub count: u64
+    /// The start of the text before the first number.
+    head: u64
+}
+
+/// The bytes before a number, eight at most, if there are `n`.
+@inline(always) @overflow(wrap)
+priv fn few(d: [u8], at: u64, n: u64) -> u64 {
+    let w = std.bytes.load_u64_le(d, at)
+    if n >= 8 { w } else { w & ((1 << (8 * n)) - 1) }
+}
+
+/// Which of the 64 bytes from `at` on are digits, up to `end`.
+@inline(always) @overflow(wrap)
+priv fn find_digits(d: [u8], at: u64, end: u64) -> u64 {
+    let all = both(std.simd.u8x32.load(d, at).in_range('0', '9'), std.simd.u8x32.load(d, at + 32).in_range('0', '9'))
+    let n = end - at
+    if n >= 64 { all } else { all & ((1 << n) - 1) }
+}
+
+/// Up to four numbers of `d[a..b]` and what surrounds them. It stops at what might start a suffix,
+/// because numbers in there matter less. 128 bytes past the start can be read.
+@overflow(wrap)
+pub fn Frame.of(d: [u8], a: u64, b: u64) -> Frame {
+    let f = Frame { words: [0; 4], lens: [0; 4], count: 0, head: 0 }
+    let mask = find_digits(d, a, b)
+    let at: u64 = 0
+    while f.count < 4 {
+        let n = (mask >> at).trailing_zeros()
+        if at >= 56 || n == 64 || n > (if f.count == 0 { 16 } else { 8 }) { break }
+        for i in at..at + n { if d[a + i] == '.' && (is_alpha(d[a + i + 1]) || d[a + i + 1] == '~') { return f } }
+        if f.count == 0 { f.head = few(d, a, n) }
+        f.words[f.count] = few(d, a + at + n - std.num.min(n, 8), n)
+        f.lens[f.count] = n
+        f.count += 1
+        at += n
+        at += (~(mask >> at)).trailing_zeros()
+    }
+    f
+}
+
+/// The numbers of `d[a..b]` that `f` covers, 16 bits each, the first one on top, and how many of
+/// them are there and have the same around them.
+@inline(always) @overflow(wrap)
+pub fn Frame.numbers(f: Frame, d: [u8], a: u64, b: u64) -> (u64, u64) {
+    let mask = find_digits(d, a, b)
+    let out: u64 = 0
+    let good: u64 = 0
+    let fits = true
+    let at: u64 = 0
+    for i in 0..std.num.min(f.count, 4) {
+        let n = (mask >> (at & 63)).trailing_zeros()
+        if n != f.lens[i] || few(d, a + at + n - std.num.min(n, 8), n) != f.words[i] || (i == 0 && few(d, a, n) != f.head) { fits = false }
+        at += n & 63
+        let size = (~(mask >> (at & 63))).trailing_zeros()
+        let value = bsort.number.small(d, a + at, size)
+        if value > 0xFFFF || at + size > 63 { fits = false }
+        out |= (value & 0xFFFF) << (48 - 16 * i)
+        if fits { good += 1 }
+        at += size
+    }
+    (out, good)
+}
+
+/// What [[encode_runs]] makes of `n` bytes of text without its suffix and with it, or at least the
+/// first `most` bytes of that. 64 bytes follow the text.
+@overflow(wrap)
+priv fn write_short(d: [u8], from: u64, n: u64, most: u64, mut out: [u8]) -> u64 {
+    let a = std.simd.u8x32.load(d, from)
+    let b = std.simd.u8x32.load(d, from + 32)
+    let text: [u8; 96] = [0; 96]
+    let coded: [u8; 96] = [0; 96]
+    a.store(mut text, 0)
+    b.store(mut text, 32)
+    codes(a).store(mut coded, 0)
+    codes(b).store(mut coded, 32)
+    let within: u64 = if n == 64 { std.u64.MAX } else { (1 << n) - 1 }
+    let numeric = both(a.in_range('0', '9'), b.in_range('0', '9')) & within
+    let words = numeric | both(a.in_range('A', 'Z'), b.in_range('A', 'Z')) | both(a.in_range('a', 'z'), b.in_range('a', 'z')) | both(a.in_range('~', '~'), b.in_range('~', '~'))
+    // As in [[suffix_start]].
+    let cut = n
+    loop {
+        let other = ~words & (if cut == 64 { std.u64.MAX } else { (1 << cut) - 1 })
+        let i = 64 - other.leading_zeros()
+        if i < 2 || i == cut || text[i - 1] != '.' || (numeric >> i) & 1 == 1 { break }
+        cut = i - 1
+    }
+    let used = push_runs(text, coded, numeric, cut, most, mut out, 0)
+    if used >= most { return used }
+    push_runs(text, coded, numeric, n, most, mut out, used)
+}
+
+@inline(always)
+priv fn both(a: simd<bool, 32>, b: simd<bool, 32>) -> u64 { a.bitmask().to_u64() | (b.bitmask().to_u64() << 32) }
+
+/// [[encode_runs]] for the first `n` bytes of `text`, given their codes and which of them are digits.
+/// Writes to `out` from `from` on and returns where that ends. Stops early past `most`.
+@overflow(wrap)
+priv fn push_runs(text: [u8; 96], coded: [u8; 96], numeric: u64, n: u64, most: u64, mut out: [u8], from: u64) -> u64 {
+    let at = from
+    let i: u64 = 0
+    while i < n && at < most {
+        // Copies go past the end of a run, and the next one overwrites that.
+        let len = std.num.min((numeric >> i).trailing_zeros(), n - i)
+        std.simd.u8x32.load(coded, i & 63).store(mut out, at)
+        if len > 32 { std.simd.u8x32.load(coded, (i + 32) & 63).store(mut out, at + 32) }
+        at += len
+        i += len
+        out[at] = RUN_END
+        at += 1
+        while i < n && text[i] == '0' { i += 1 }
+        let ones = if i < n { std.num.min((~(numeric >> i)).trailing_zeros(), n - i) } else { 0 }
+        out[at] = ones.to_u8()
+        at += 1
+        if ones > 0 {
+            std.simd.u8x32.load(text, i & 63).store(mut out, at)
+            if ones > 32 { std.simd.u8x32.load(text, (i + 32) & 63).store(mut out, at + 32) }
+        }
+        at += ones
+        i += ones
+    }
+    out[at] = RUN_END
+    at + 1
 }

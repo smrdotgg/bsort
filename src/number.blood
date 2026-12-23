@@ -42,9 +42,81 @@ priv struct Scan {
     grouped: bool
 }
 
+/// Eight bytes with their digits as numbers, and where the first one is that isn't a digit: up to 8.
+@inline(always) @overflow(wrap)
+priv fn look(d: [u8], at: u64) -> (u64, u64) {
+    let v = std.bytes.load_u64_le(d, at) ^ 0x3030_3030_3030_3030
+    // The top bit of every byte that isn't a digit.
+    let bad = (((v & 0x7F7F_7F7F_7F7F_7F7F) + 0x7676_7676_7676_7676) | v) & 0x8080_8080_8080_8080
+    (v, bad.trailing_zeros() / 8)
+}
+
+/// The first `n` of the digits that [[look]] found, with zeros after them, as a number of eight.
+@inline(always) @overflow(wrap)
+priv fn eight(digits: u64, n: u64) -> u64 {
+    let v = if n >= 8 { digits } else { digits & ((1 << (8 * n)) - 1) }
+    // Neighbors join into numbers of two digits, then four, then eight.
+    v = v * 10 + (v >> 8)
+    ((v & 0xFF_0000_00FF) * 0xF_4240_0000_0064 + ((v >> 16) & 0xFF_0000_00FF) * 0x2710_0000_0001) >> 32
+}
+
+/// The number that the `n` digits at `at` are, or more than any eight digits are if there are more.
+@inline(always) @overflow(wrap)
+pub fn small(d: [u8], at: u64, n: u64) -> u64 {
+    if n == 0 || n > 8 { return std.u64.MAX }
+    // The zeros go first here.
+    eight((std.bytes.load_u64_le(d, at) ^ 0x3030_3030_3030_3030) << (64 - 8 * n), 8)
+}
+
+/// What [[quick]] finds: the first 16 digits, zeros included that weren't there, how many of them are
+/// integer digits, 1 for a minus sign, and where the number ends.
+@derive(Copy)
+priv struct Quick { lead: u64, ints: u64, minus: u64, end: u64 }
+
+/// Reads `d[from..to]`, which starts past any blanks, if it's a number of a common shape that isn't
+/// zero. [[bsort.record.PAD]] bytes past `to` must be readable.
+@inline(always) @overflow(wrap)
+priv fn quick(d: [u8], from: u64, to: u64, p: Punct) -> Option<Quick> {
+    if from >= to { return .None }
+    // A branch on the sign would go wrong half the time.
+    let minus = ((d[from] ^ '-').to_u64() - 1) >> 63
+    let at = from + minus
+    let (high, n) = look(d, at)
+    let (low, m) = look(d, at + 8)
+    let ints = std.num.min(if n < 8 { n } else { 8 + m }, to - at)
+    if ints == 0 || ints == LEAD_DIGITS || high & 0xFF == 0 { return .None }
+    let lead = eight(high, ints) * 100_000_000 + (if ints > 8 { eight(low, ints - 8) } else { 0 })
+    let end = at + ints
+    if end < to {
+        let c = d[end].to_u64()
+        if c == p.group { return .None }
+        if c == p.point {
+            let (rest, n) = look(d, end + 1)
+            n = std.num.min(n, to - end - 1)
+            if n == 8 || ints > 8 { return .None }
+            lead += eight(rest, n) * POW10[8 - ints]
+            end += 1 + n
+        }
+    }
+    .Some(Quick { lead, ints, minus, end })
+}
+
 /// Reads `d[from..to]`, which starts past any blanks. Anything that isn't a number is zero.
-@overflow(wrap)
+/// [[bsort.record.PAD]] bytes past `to` must be readable.
+@inline @overflow(wrap)
 priv fn scan(d: [u8], from: u64, to: u64, p: Punct) -> Scan {
+    match quick(d, from, to, p) {
+        .Some(q) => Scan { head: q.head(), int_digits: q.ints, negative: q.minus == 1, more: false, lead: q.lead, end: q.end, grouped: false }
+        .None => scan_any(d, from, to, p)
+    }
+}
+
+@inline(always) @overflow(wrap)
+priv fn Quick.head(q: Quick) -> u64 { (((0x81 + q.ints) << 56) | (q.lead << 2)) ^ (0 - q.minus) }
+
+/// Like [[scan]], for numbers of any shape.
+@inline(never) @overflow(wrap)
+priv fn scan_any(d: [u8], from: u64, to: u64, p: Punct) -> Scan {
     let i = from
     let negative = i < to && d[i] == '-'
     if negative { i += 1 }
@@ -92,16 +164,41 @@ priv fn scan(d: [u8], from: u64, to: u64, p: Punct) -> Scan {
 }
 
 /// The first eight bytes of [[encode]].
-@inline
+@inline(always)
 pub fn head(d: [u8], from: u64, to: u64, p: Punct) -> u64 {
-    scan(d, from, to, p).head
+    match quick(d, from, to, p) {
+        .Some(q) => q.head()
+        .None => scan_any(d, from, to, p).head
+    }
 }
 
 /// Eight bytes that order numbers by sign, unit and digits, for `-h`: a sign bit, four bits of
 /// unit, five that count integer digits, 15 digits, then "more follow". Zero has no unit.
-@overflow(wrap)
+@inline(always) @overflow(wrap)
 pub fn human_head(d: [u8], from: u64, to: u64, p: Punct, fold: bool) -> u64 {
-    let s = scan(d, from, to, p)
+    match quick(d, from, to, p) {
+        .Some(q) => human(q.lead, q.ints, false, unit_at(d, q.end, to, fold)) ^ (0 - q.minus)
+        .None => human_any(d, from, to, p, fold)
+    }
+}
+
+/// The rank of the unit at `at`, if that is before `to`.
+@inline(always)
+priv fn unit_at(d: [u8], at: u64, to: u64, fold: bool) -> u64 {
+    let unit = if at < to { d[at] } else { 0 }
+    unit_rank(if fold && unit >= 'a' && unit <= 'z' { unit - 32 } else { unit })
+}
+
+@inline(always) @overflow(wrap)
+priv fn human(lead: u64, ints: u64, more: bool, rank: u64) -> u64 {
+    let short = lead / 10
+    ZERO | (rank << 59) | (if ints > 30 { (31 << 54) | 1 } else { (ints << 54) | (short << 1) | (if more || short * 10 != lead { 1 } else { 0 }) })
+}
+
+/// [[human_head]] for numbers of any shape.
+@inline(never) @overflow(wrap)
+priv fn human_any(d: [u8], from: u64, to: u64, p: Punct, fold: bool) -> u64 {
+    let s = scan_any(d, from, to, p)
     if s.head == ZERO { return ZERO }
     let end = s.end
     if s.grouped {
@@ -109,11 +206,7 @@ pub fn human_head(d: [u8], from: u64, to: u64, p: Punct, fold: bool) -> u64 {
         let r = raw(d, if s.negative { from + 1 } else { from }, to, p)
         end = if r.nonzero { r.end } else { to }
     }
-    let unit = if end < to { d[end] } else { 0 }
-    let rank = unit_rank(if fold && unit >= 'a' && unit <= 'z' { unit - 32 } else { unit })
-    let head = ZERO | (rank << 59) | (if s.int_digits > 30 { (31 << 54) | 1 } else {
-        (s.int_digits << 54) | (s.lead / 10 << 1) | (if s.more || s.lead % 10 != 0 { 1 } else { 0 })
-    })
+    let head = human(s.lead, s.int_digits, s.more, unit_at(d, end, to, fold))
     if s.negative { ~head } else { head }
 }
 

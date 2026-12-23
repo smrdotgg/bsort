@@ -1,13 +1,13 @@
 /// `bsort`: GNU `sort`, rewritten in Blood.
 Package {
     name: "bsort"
-    version: "0.1.1"
+    version: "0.2.0"
     src: "src"
     entry: "bsort.main"
     ffi: Ffi {
         symbols: [
             "strxfrm", "setlocale", "nl_langinfo", "strerror", "access",
-            "isblank", "isspace", "isprint", "isalnum", "toupper", "sysconf", "memcpy", "strcoll", "wcwidth", "iswcntrl", "mbrtowc",
+            "isblank", "isspace", "isprint", "isalnum", "toupper", "sysconf", "memcpy", "mmap", "madvise", "signal", "write", "_exit", "bsort_file_shrank", "strcoll", "wcwidth", "iswcntrl", "mbrtowc",
         ]
     }
 }

@@ -2,7 +2,7 @@
 namespace bsort.record
 
 /// Eight key bytes, big end first, and where the line is.
-@derive(Copy)
+@repr(C) @derive(Copy)
 pub struct Rec { pub key: u64, pub loc: u64 }
 
 pub const ZERO: Rec = Rec { key: 0, loc: 0 }
@@ -45,6 +45,17 @@ pub fn chunk(d: [u8], at: u64, end: u64) -> u64 {
     let w = std.bytes.load_u64_le(d, at).swap_bytes()
     let n = end - at
     if n >= 8 { w } else { w & ~(std.u64.MAX >> (n * 8)) }
+}
+
+/// Like [[chunk]], for text whose end the caller checked, and something that isn't zero if there is a
+/// NUL among those bytes. Without one, equal chunks that end in a zero come from equal texts.
+@inline(always) @overflow(wrap)
+pub fn chunk_and_nul(d: [u8], at: u64, end: u64) -> (u64, u64) {
+    let w = std.bytes.load_u64_le(d, at).swap_bytes()
+    let n = end - at
+    let past = if n >= 8 { 0 } else { std.u64.MAX >> (n * 8) }
+    let v = w | past
+    (w & ~past, (v - 0x0101_0101_0101_0101) & ~v & 0x8080_8080_8080_8080)
 }
 
 /// Strings that records point into.

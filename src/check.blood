@@ -10,7 +10,7 @@ pub struct Disorder { pub number: u64, pub line: std.bytes.Bytes }
 @derive(Copy)
 priv struct Share { lines: u64, bad: Option<u64> }
 
-pub fn check(p: bsort.key.Plan, mut r: bsort.input.Reader, workers: u64) -> Option<Disorder> needs { std.os.Libc, std.tasks.Tasks, bsort.locale.C } fails { bsort.fault.Fault } {
+pub fn check(p: bsort.key.Plan, mut r: bsort.input.Reader, workers: u64) -> Option<Disorder> needs { std.os.Libc, std.tasks.Tasks, bsort.locale.C, bsort.memory.Pages } fails { bsort.fault.Fault } {
     let room = workers * SHARE
     let b = bsort.input.Batch.new(room)
     // Lines before the batch.
@@ -18,7 +18,7 @@ pub fn check(p: bsort.key.Plan, mut r: bsort.input.Reader, workers: u64) -> Opti
     loop {
         r.fill(mut b, room)?
         let n = b.whole(p.delim)
-        let d = b.data.view_of()
+        let d = b.view()
         let w = std.num.max(1, std.num.min(workers, n / SHARE + 1))
         let cuts = bsort.engine.share(d, n, p.delim, w)
         let shares = std.tasks.run_workers(w) { i => check_share(p, d, cuts[i], cuts[i + 1], n) }

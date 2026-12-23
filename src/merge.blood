@@ -28,7 +28,7 @@ priv fn Bound.is_past(b: Bound, p: bsort.key.Plan, key: [u8]) -> bool {
 }
 
 /// Merges the runs of `store` into `out`, staying near `budget` bytes of memory.
-pub fn merge_runs(p: bsort.key.Plan, store: bsort.store.Store, budget: u64, workers: u64, move out: bsort.sink.Sink) -> bsort.sink.Sink needs { std.tasks.Tasks, std.os.Libc, bsort.locale.C } fails { std.os.Errno } {
+pub fn merge_runs(p: bsort.key.Plan, store: bsort.store.Store, budget: u64, workers: u64, move out: bsort.sink.Sink) -> bsort.sink.Sink needs { std.tasks.Tasks, std.os.Libc, bsort.locale.C, bsort.memory.Pages } fails { std.os.Errno } {
     let bytes: u64 = 0
     let lines: u64 = 0
     let slabs: u64 = 0
@@ -153,7 +153,7 @@ priv fn offset_of(r: bsort.store.Run, at: Place) -> u64 {
     if at.slab == r.slabs.len() { r.to } else { r.slabs[at.slab].at + at.offset }
 }
 
-priv fn work(p: bsort.key.Plan, store: bsort.store.Store, parts: Vec<Part>, cuts: Vec<Vec<Place>>, average: u64, q: bsort.queue.Queue) needs { std.tasks.Tasks, std.os.Libc, bsort.locale.C } fails { std.os.Errno } {
+priv fn work(p: bsort.key.Plan, store: bsort.store.Store, parts: Vec<Part>, cuts: Vec<Vec<Place>>, average: u64, q: bsort.queue.Queue) needs { std.tasks.Tasks, std.os.Libc, bsort.locale.C, bsort.memory.Pages } fails { std.os.Errno } {
     let text = std.bytes.Bytes.new()
     while q.next_task() is .Some(i) {
         errdefer q.give_up()
@@ -168,7 +168,7 @@ priv fn work(p: bsort.key.Plan, store: bsort.store.Store, parts: Vec<Part>, cuts
         if parts[i].same {
             // Runs are in input order, and so are equal lines within them.
             let end = if p.unique && n > 0 { std.bytes.find_byte(text.view_of(), 0, n, p.delim) + 1 } else { n }
-            buf.push_bytes(text.view_of()[0..end])
+            buf.push(text.view_of()[0..end])
         } else {
             text.resize(n + bsort.record.PAD, 0)
             let sorted = bsort.engine.sort(p, text.view_of(), n, n / average, 1, bsort.sink.Sink.memory(move buf))?

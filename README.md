@@ -89,14 +89,16 @@ What differs:
 
 - `--version` says bsort, `compatible with GNU coreutils 9.4`, and messages are in English whatever the locale.
 - GNU sort 9.1 to 9.4 on x64 misread some bytes above 127 between digits as thousands separators, or not as such. bsort does what GNU sort does since 9.5, which fixed it.
+- If a file of 4 MB or more gets shorter while bsort reads it, bsort stops with an error. GNU sort sorts what it got until then.
 - When a program given to `--compress-program` fails, bsort says so. GNU sort can stop without a word.
 - On macOS, texts that differ only in tabs at the end can come out in another order when they also have accents or letters like `ß`. The C library puts some of those in circles, so there isn't always a right order to match. GNU sort also gives up there on text that isn't valid UTF-8, which bsort sorts.
 
 ## How it works
 
-- Every line gets eight bytes that order like the start of its key: text, a number or a version. Lines are split into 259 buckets by those, then into more by the next eight, until few enough are left to compare.
+- Every line gets eight bytes that order like the start of its key: text, a number or a version. Lines are split into 256 buckets by those, and two counting passes put each bucket in order. Only lines whose eight bytes are the same need another look, and often those bytes are all there is.
 - For text in a locale, those bytes are one code per letter, made from the weights in the C library's own tables. GNU sort has the C library compare whole texts every time; here only lines that tie need that much.
-- Fields and line ends are found 64 bytes at a time.
+- Fields and line ends are found 64 bytes at a time. Numbers are read 16 digits at a time.
+- Files of 4 MB or more are mapped into memory instead of copied there.
 - All cores split, sort and write at once. Inputs beyond the memory limit are sorted in pieces, written to temporary files and merged.
 
 ## Build
@@ -113,6 +115,8 @@ blood build --release -o bsort
 blood test                    # unit tests
 tests/gnu.sh ./bsort          # the sort tests of GNU coreutils
 tests/fuzz.py ./bsort         # random command lines, against the system's GNU sort
+tests/deep.py ./bsort         # the same with big inputs
+tests/files.py ./bsort        # files that are mapped, in odd situations
 tests/messages.py ./bsort     # command lines that go wrong
 ```
 
