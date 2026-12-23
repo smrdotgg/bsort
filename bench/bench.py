@@ -89,15 +89,15 @@ def make(name, scale):
 
 
 def run(command, locale):
-    """Wall seconds, CPU seconds and peak memory in bytes."""
+    """Wall seconds, CPU seconds and peak memory in bytes, or none if it fails."""
     env = {**os.environ, "LC_ALL": locale}
-    with open(os.devnull, "r+b") as null:
+    with open(os.devnull, "rb") as nothing, open(os.devnull, "wb") as null:
         began = time.perf_counter()
-        p = subprocess.Popen(command, env=env, stdin=null, stdout=null)
+        p = subprocess.Popen(command, env=env, stdin=nothing, stdout=null)
         _, status, use = os.wait4(p.pid, 0)
         wall = time.perf_counter() - began
         p.returncode = os.waitstatus_to_exitcode(status)
-    if p.returncode: sys.exit(f"{command} failed with {p.returncode}")
+    if p.returncode: return None
     return wall, use.ru_utime + use.ru_stime, use.ru_maxrss * (1 if sys.platform == "darwin" else 1024)
 
 
@@ -124,8 +124,11 @@ def compare(tools, commands, locale, runs):
     for i in range(runs):
         # Whoever goes first changes, in case one run affects the next.
         for j in sorted(range(len(tools)), reverse=i % 2): taken[j].append(run(commands[j], locale))
+    for t, s in zip(tools, taken):
+        if None in s: wrong[t] = "fails"
+    if wrong.keys() & set(tools[:2]): sys.exit(f"failed: {wrong}")
     done = [{"tool": t, "wall": statistics.median(x[0] for x in s), "fastest": min(x[0] for x in s), "slowest": max(x[0] for x in s),
-             "cpu": statistics.median(x[1] for x in s), "memory": max(x[2] for x in s)} for t, s in zip(tools, taken)]
+             "cpu": statistics.median(x[1] for x in s), "memory": max(x[2] for x in s)} for t, s in zip(tools, taken) if t not in wrong]
     return done[0], done[1], {**{x["tool"]: x for x in done[2:]}, **wrong}
 
 

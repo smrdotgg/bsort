@@ -13,7 +13,7 @@ fetch() { # REPO COMMIT
 
 gnu-9.12() {
     curl -fsSL --retry 3 https://ftp.gnu.org/gnu/coreutils/coreutils-9.12.tar.xz | tar -xJ -C "$work" && cd "$work/coreutils-9.12" &&
-    ./configure --quiet --disable-nls && make -s src/sort && cp src/sort "$dir/gnu-9.12"
+    ./configure --quiet --disable-nls && make -s -j4 && cp src/sort "$dir/gnu-9.12"
 }
 uutils-0.13() { cargo install -q --locked --root "$work/uu" uu_sort@0.13.0 && cp "$work/uu/bin/sort" "$dir/uutils-0.13"; }
 rust_sort-1.0.5() { cargo install -q --root "$work/rs" gnu-sort@1.0.5 && cp "$work/rs/bin/sort" "$dir/rust_sort-1.0.5"; }
