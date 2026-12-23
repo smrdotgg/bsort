@@ -23,10 +23,10 @@ top=$cache/coreutils-$version
 [ -d "$top" ] || tar -xJf "$tar" -C "$cache"
 [ -x "$cache/getlimits" ] || ${CC:-cc} -o "$cache/getlimits" "$here/getlimits.c"
 
-# The French locales are where the tests look for thousands separators and other month names.
+# Locales with other decimal points, thousands separators and month names than English.
 if [ ! -d "$cache/locale" ]; then
     mkdir "$cache/locale"
-    for l in fr_FR:ISO-8859-1:fr_FR fr_FR:UTF-8:fr_FR.UTF-8 en_US:UTF-8:en_US.UTF-8 ja_JP:UTF-8:ja_JP.utf8; do
+    for l in fr_FR:ISO-8859-1:fr_FR fr_FR:UTF-8:fr_FR.UTF-8 en_US:UTF-8:en_US.UTF-8 ja_JP:UTF-8:ja_JP.utf8 sv_SE:ISO-8859-1:sv_SE; do
         IFS=: read -r source charmap name <<<"$l"
         localedef -i "$source" -f "$charmap" "$cache/locale/$name" 2>/dev/null || echo "no locale $name" >&2
     done
@@ -37,11 +37,13 @@ trap 'chmod -R u+w "$work"; rm -rf "$work"' EXIT
 mkdir "$work/src"
 ln -s "$exe" "$work/src/sort"
 ln -s "$cache/getlimits" "$work/src/getlimits"
+echo "#define HAVE_PTHREAD_T 1" > "$work/config.h"
 
 run() {
     name=$1; log=$work/$name.log
     mkdir "$work/$name.tmp"; cd "$work"
-    export srcdir=$top top_srcdir=$top abs_srcdir=$top abs_top_srcdir=$top abs_top_builddir=$work built_programs=sort
+    export srcdir=$top top_srcdir=$top abs_srcdir=$top abs_top_srcdir=$top abs_top_builddir=$work built_programs='sort printf'
+    export CONFIG_HEADER=$work/config.h
     export VERSION=$version PACKAGE_VERSION=$version PERL=perl AWK=awk EGREP='grep -E' CC=${CC:-cc} SHELL=/bin/bash MAKE=make
     export LOCALE_FR=fr_FR LOCALE_FR_UTF8=fr_FR.UTF-8 LOCALE_JA=none LOCALE_ZH_CN=none LOCPATH=$cache/locale
     export RUN_EXPENSIVE_TESTS=yes RUN_VERY_EXPENSIVE_TESTS=${EXPENSIVE:-no} VERBOSE=yes TMPDIR=$work/$name.tmp PATH=$work/src:$PATH

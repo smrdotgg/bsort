@@ -165,12 +165,13 @@ pub fn Reader.fill(mut r: Reader, mut b: Batch, budget: u64) needs { std.os.Libc
         r.open = .Some(source)
         let room = b.room(budget)
         if room < LEAST && b.lines > 0 { return }
-        // A line longer than the budget has to fit all the same.
+        // The buffer grows as input of unknown size turns up. A line longer than the budget has to
+        // fit all the same.
         let space = b.data.len() - bsort.record.PAD - b.used
         if space < 2 {
-            let more = b.data.len() + b.data.len() / 2 + LEAST
-            b.data.resize(more, 0)
-            space = b.data.len() - bsort.record.PAD - b.used
+            let more = std.num.max(std.num.min(b.data.len(), room), LEAST)
+            b.data.resize(b.data.len() + more, 0)
+            space += more
         }
         let most = std.num.min(space - 1, std.num.max(room, LEAST))
         let got = match try { r.take(mut source, mut b, most)? } {

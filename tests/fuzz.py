@@ -96,7 +96,7 @@ def command(r, salt):
 
 
 def run(exe, args, data, env):
-    p = subprocess.run(["sort"] + args, executable=exe, input=data, env=env, capture_output=True, timeout=30)
+    p = subprocess.run([NAME] + args, executable=exe, input=data, env=env, capture_output=True, timeout=30)
     return p.returncode, p.stdout, p.stderr
 
 
@@ -112,6 +112,8 @@ def main():
     a.add_argument("--stop", type=int, default=5)
     o = a.parse_args()
     exe = os.path.abspath(o.bsort)
+    global NAME
+    NAME = os.path.basename(o.gnu)
     box = tempfile.mkdtemp(prefix="bsort-fuzz-")
     os.chdir(box)
     with open("salt", "wb") as f: f.write(bytes(range(1, 17)))
@@ -143,6 +145,8 @@ def main():
             got = run(exe, shlex.split(o.extra) + args + files, data, env)
         except subprocess.TimeoutExpired:
             want, got = None, "timeout"
+        # On macOS, GNU sort gives up on text that isn't valid in the locale. There is nothing to match.
+        if want and b"string comparison failed" in want[2]: continue
         if want != got:
             bad += 1
             print(f"seed {seed - 1}: LC_ALL={env['LC_ALL']} sort {shlex.join(args + files)}")

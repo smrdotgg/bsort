@@ -10,6 +10,8 @@ pub shareable extern service C {
     fn isalnum(c: i32) -> i32 = "isalnum";
     fn toupper(c: i32) -> i32 = "toupper";
     fn wcwidth(c: u32) -> i32 = "wcwidth";
+    fn iswcntrl(c: u32) -> i32 = "iswcntrl";
+    fn mbrtowc(@ptr mut out: [u32], @ptr text: [u8], n: std.ffi.CSize, @ptr mut state: [u64]) -> std.ffi.CSize = "mbrtowc";
 }
 
 /// The C library's numbers for things, which glibc and macOS chose differently.
@@ -87,9 +89,19 @@ priv fn text_of(s: Option<std.ffi.CStr>, otherwise: str) -> str {
     }
 }
 
+/// The bytes of a string the C library returned, in whatever encoding the locale has.
+priv fn bytes_of(s: Option<std.ffi.CStr>) -> std.bytes.Bytes needs { bsort.collate.Raw } {
+    if s is .Some(c) && c.len() > 0 {
+        let b = bsort.collate.copied(c.as_ptr(), c.len())
+        b.truncate(c.len())
+        return b
+    }
+    std.bytes.Bytes.new()
+}
+
 /// Punctuation counts only when it is one byte.
-priv fn single_byte(s: Option<std.ffi.CStr>, otherwise: u64) -> u64 {
-    let t = text_of(s, "")
+priv fn single_byte(s: Option<std.ffi.CStr>, otherwise: u64) -> u64 needs { bsort.collate.Raw } {
+    let t = bytes_of(s)
     if t.len() == 1 { t.byte(0).to_u64() } else { otherwise }
 }
 
@@ -127,10 +139,9 @@ pub fn Locale.from_env() -> Locale needs { C, bsort.collate.Raw } {
     if loc.collates { loc.tables = bsort.collate.Tables.load() }
     loc.collate_name = collate
     for i in 0..12 {
-        let name = text_of(C.nl_langinfo(n.month + i.to_i32()), "")
+        let name = bytes_of(C.nl_langinfo(n.month + i.to_i32()))
         let m: Vec<u8> = []
-        let raw: [u8] = name
-        for b in raw {
+        for b in name.view_of() {
             if !loc.classes.blank[b.to_u64()] { m.push(loc.classes.upper[b.to_u64()]) }
         }
         loc.months[i] = move m

@@ -74,7 +74,8 @@ pub fn Tables.load() -> Option<Tables> needs { Raw } {
     if t.agrees() { .Some(t) } else { .None }
 }
 
-priv fn copied(from: u64, n: u64) -> std.bytes.Bytes needs { Raw } {
+/// The `n` bytes at the address `from`, and 16 more.
+pub fn copied(from: u64, n: u64) -> std.bytes.Bytes needs { Raw } {
     let b = std.bytes.Bytes.zeroed(n + 16)
     let _ = Raw.copy(mut b.slice_mut(0, n), from, std.ffi.CSize.from_u64(n))
     b

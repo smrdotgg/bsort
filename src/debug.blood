@@ -59,7 +59,8 @@ pub fn warnings(keys: [bsort.key.Key], whole_line: bool, tab: u64, tail: bool, u
         }
     }
     if (decimal || general) && !told {
-        out.push("note numbers use ${shown(point, locale)} as a decimal point in this locale")
+        let note = if tab == point { "" } else { "note " }
+        out.push("${note}numbers use ${shown(point, locale)} as a decimal point in this locale")
     }
     // With a last resort, reversing still does something.
     let reverses = unused.contains("r")
@@ -93,27 +94,25 @@ priv fn columns(d: [u8], utf8: bool) -> u64 needs { bsort.locale.C } {
             i += 1
             continue
         }
-        match try { std.bytes.decode_utf8_at(d, i)? } {
-            .Ok(x) => {
-                let w = bsort.locale.C.wcwidth(scalar(d, i, x.len))
-                if w > 0 { n += w.to_u64() } else if w < 0 && !(c == 0xC2 && d[i + 1] < 0xA0) { n += 1 }
-                i += x.len
-            }
-            .Err(_) => {
-                n += 1
-                i += 1
-            }
+        let wide: [u32; 1] = [0]
+        let state: [u64; 16] = [0; 16]
+        let size = bsort.locale.C.mbrtowc(mut wide, d[i..], std.ffi.CSize.from_u64(d.len() - i), mut state).to_u64()
+        if size == CUT_OFF { return n + 1 }
+        if size == INVALID {
+            n += 1
+            i += 1
+            continue
         }
+        let w = bsort.locale.C.wcwidth(wide[0])
+        if w >= 0 { n += w.to_u64() } else if bsort.locale.C.iswcntrl(wide[0]) == 0 { n += 1 }
+        i += std.num.max(size, 1)
     }
     n
 }
 
-/// The code point of the valid UTF-8 sequence `d[at..at + n]`.
-priv fn scalar(d: [u8], at: u64, n: u64) -> u32 {
-    let c = (d[at] & (0x7F >> n.to_u8())).to_u32()
-    for i in 1..n { c = (c << 6) | (d[at + i] & 0x3F).to_u32() }
-    c
-}
+/// What `mbrtowc` returns for bytes that aren't a character, and for the start of one.
+const INVALID: u64 = std.u64.MAX
+const CUT_OFF: u64 = std.u64.MAX - 1
 
 /// Appends a line with tabs made visible, and under it a mark for each key.
 pub fn push_line(p: bsort.key.Plan, d: [u8], mut out: std.bytes.Bytes) needs { bsort.locale.C } {
@@ -138,6 +137,10 @@ priv fn compared(p: bsort.key.Plan, k: bsort.key.Key, d: [u8]) -> (u64, u64) {
     let n = d.len()
     let from = bsort.key.key_start(p, k, d, 0, n)
     let to = bsort.key.key_end(p, k, d, 0, n)
+    if k.from_blanks && k.from_field == 0 && k.from_char == 0 && (k.kind == .Text || k.kind == .Version || k.kind == .Random) {
+        // Blanks are skipped no further than the key's end.
+        return (bsort.key.skip_blanks(p, d, 0, to), to)
+    }
     if to < from {
         // Nothing to compare. GNU still marks the first non-blank for keys that skip blanks.
         let at = if k.kind == .Text || k.kind == .Version || k.kind == .Random { from } else { bsort.key.skip_blanks(p, d, from, n) }

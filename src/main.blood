@@ -89,6 +89,9 @@ priv fn sort(o: bsort.cli.Options, program: std.bytes.Bytes) -> u8 needs { std.o
     0
 }
 
+/// The buffer that input of unknown size starts with.
+const FIRST_READ: u64 = 1 << 20
+
 /// Even `-S 1` gets this many bytes.
 const LEAST_MEMORY: u64 = 1 << 12
 
@@ -126,7 +129,7 @@ priv fn sort_all(o: bsort.cli.Options, budget: u64, workers: u64, move out: bsor
     for f in o.files {
         if std.bytes.eq(f.view_of(), "-") && try { bsort.input.look(0)? } is .Err(e) { return fail bsort.fault.Fault.io("stat failed", "-", e) }
     }
-    let size = r.size() ?? budget
+    let size = r.size() ?? FIRST_READ
     let b = bsort.input.Batch.new(std.num.min(size, budget) + bsort.record.PAD)
     let store = bsort.store.Store.new(o.temp_dirs, o.compress, budget, p.delim, p.locale.utf8)
     loop {

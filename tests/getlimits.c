@@ -1,6 +1,7 @@
 /* Prints the limits that GNU's test scripts ask for, as shell assignments. */
 #include <float.h>
 #include <limits.h>
+#include <locale.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <sys/types.h>
@@ -23,6 +24,7 @@ static void past(char const *name, uintmax_t max)
 
 int main(void)
 {
+    setlocale(LC_ALL, "");
     SIGNED("INT", INT_MIN, INT_MAX);
     SIGNED("LONG", LONG_MIN, LONG_MAX);
     SIGNED("INTMAX", INTMAX_MIN, INTMAX_MAX);
