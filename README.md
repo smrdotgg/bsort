@@ -89,7 +89,7 @@ How long other programs take, as a multiple of bsort's time, on 4 x64 cores. In 
 
 fcoreutils and gnu-sort use more than one thread even when told not to, and fcoreutils, gsort and rank hardly heed the memory limit. Blood's example orders text by its bytes in every locale, which is less work and happens to be right for the table.
 
-On large inputs nothing is faster on x64. On arm64, Blood's example is by 2 to 8% for one thread, versions and the table in `en_US`. On the Mac it is by 32% for one thread, where fcoreutils is by 5%, and by up to 9% for many repeats, numbers in `en_US` and that table. On tiny inputs, starting up is all there is, and a few programs do that up to a quarter faster. The numbers are in [bench/results/rivals](bench/results/rivals).
+On large inputs nothing beats bsort on x64, though Blood's example ties with it on numbers in `en_US`. On arm64, Blood's example is by 2 to 8% for one thread, versions and the table in `en_US`. On the Mac it is by 32% for one thread, where fcoreutils is by 5%, and by up to 9% for many repeats, numbers in `en_US` and that table. On tiny inputs, starting up is all there is, and a few programs do that up to a quarter faster. The numbers are in [bench/results/rivals](bench/results/rivals).
 
 To run them yourself, on your machine or on GitHub's:
 
