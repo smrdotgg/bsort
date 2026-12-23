@@ -1,0 +1,72 @@
+/// What `--help` and `--version` print.
+namespace bsort.help
+
+pub const VERSION: str = "bsort 0.1.0\n"
+
+pub fn text(program: str) -> str {
+    "Usage: $program [OPTION]... [FILE]...\n$BODY"
+}
+
+const BODY: str = """
+Sorts the lines of all FILEs together and prints them. Without a FILE, or for the
+FILE -, reads standard input. Takes the options of GNU sort and gives the same output.
+
+How lines compare:
+  -b, --ignore-leading-blanks  skip blanks at the start of a line or key
+  -d, --dictionary-order       look at blanks, letters and digits only
+  -f, --ignore-case            treat lower case as upper case
+  -g, --general-numeric-sort   by floating-point value, such as 1e3 or 0x1F
+  -h, --human-numeric-sort     by numbers with a size suffix, such as 2K or 1G
+  -i, --ignore-nonprinting     look at printable characters only
+  -M, --month-sort             by month name: unknown, then JAN to DEC
+  -n, --numeric-sort           by decimal value
+  -R, --random-sort            shuffle, but keep equal keys together
+      --random-source=FILE     take the randomness for -R from FILE
+  -r, --reverse                turn the order around
+      --sort=WORD              the same by name: general-numeric (-g),
+                               human-numeric (-h), month (-M), numeric (-n),
+                               random (-R) or version (-V)
+  -V, --version-sort           by version numbers inside text, so 1.9 is before 1.10
+
+What to compare:
+  -k, --key=KEY                sort by part of each line; give it again for ties
+  -t, --field-separator=CHAR   split fields at CHAR, not where blanks begin
+  -s, --stable                 keep lines with equal keys in input order
+  -u, --unique                 print only the first of equal lines
+
+What to do:
+  -c, --check[=diagnose-first] report the first line out of order; don't sort
+  -C, --check=quiet|silent     like -c, but only set the exit code
+  -m, --merge                  merge files that are each sorted already
+  -o, --output=FILE            write to FILE, which may be one of the inputs
+  -z, --zero-terminated        end lines with NUL instead of newline
+      --files0-from=FILE       read NUL-terminated input names from FILE (- is
+                               standard input)
+      --debug                  underline the part of each line that was compared,
+                               and warn about options that look like mistakes
+
+Speed and space:
+  -S, --buffer-size=SIZE       use about SIZE of memory, then temporary files
+  -T, --temporary-directory=DIR
+                               put temporary files in DIR, not $$TMPDIR or /tmp;
+                               several take turns
+      --parallel=N             use at most N threads
+      --batch-size=N           merge at most N inputs at once
+      --compress-program=PROG  pack temporary files with PROG and unpack them
+                               with PROG -d
+
+      --help                   print this and quit
+      --version                print the version and quit
+
+KEY is FROM[,TO], where both are FIELD[.CHAR][OPTIONS]. Fields and characters count from
+1. A key without TO goes on to the end of the line, and a TO without CHAR to the end of
+its field. OPTIONS are letters out of bdfgihMnRrV that apply to this key in place of the
+global ones.
+
+SIZE is in KiB unless a suffix says otherwise: b for bytes, K, M, G, T, P, E and so on,
+or % for a share of this computer's memory.
+
+Exits with 0 if all went well, 1 if -c or -C found lines out of order, and 2 on trouble.
+
+The locale decides the order of text. Set LC_ALL=C to compare plain bytes.
+"""

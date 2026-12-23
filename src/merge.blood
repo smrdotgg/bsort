@@ -45,7 +45,10 @@ pub fn merge_runs(p: bsort.key.Plan, store: bsort.store.Store, budget: u64, work
         let streams: Vec<Stream> = []
         let room = budget / store.runs.len() / 2
         for r in store.runs { streams.push(Stream.of_run(r, room)) }
-        return merge_streams(p, mut streams, move out)?
+        match try { merge_streams(p, mut streams, move out)? } {
+            .Ok(done) => return done
+            .Err(e) => return fail e.errno
+        }
     }
     let s = bsort.key.Scratch.new()
     let keys: Vec<Vec<std.bytes.Bytes>> = []
@@ -168,11 +171,14 @@ priv fn work(p: bsort.key.Plan, store: bsort.store.Store, parts: Vec<Part>, cuts
     }
 }
 
+/// Why a merge stopped. `input` is the stream that couldn't be read, if it wasn't the output.
+pub struct Stuck { pub errno: std.os.Errno, pub input: Option<u64> }
+
 /// Sorted lines read a buffer at a time.
 pub struct Stream {
     raw: i32
-    /// What is left of a run in a temporary file. A stream of its own just reads on.
-    at: u64
+    /// Where in a temporary file a run goes on, or how much has been read of anything else.
+    pub at: u64
     end: u64
     is_run: bool
     room: u64
@@ -257,11 +263,21 @@ priv fn is_first(p: bsort.key.Plan, streams: Vec<Stream>, i: u64, j: u64) -> boo
     c == .Less || (c == .Equal && i < j)
 }
 
+@inline
+priv fn step(p: bsort.key.Plan, mut streams: Vec<Stream>, i: u64, mut k: bsort.key.Scratch) needs { std.os.Libc, bsort.locale.C } fails { Stuck } {
+    if try { streams[i].advance(p, mut k)? } is .Err(errno) { return fail Stuck { errno, input: .Some(i) } }
+}
+
+priv fn give(move out: bsort.sink.Sink, lines: [u8]) -> bsort.sink.Sink needs { std.os.Libc } fails { Stuck } {
+    if try { out.take(lines)? } is .Err(errno) { return fail Stuck { errno, input: .None } }
+    out
+}
+
 /// Merges streams that are each in order.
-pub fn merge_streams(p: bsort.key.Plan, mut streams: Vec<Stream>, move out: bsort.sink.Sink) -> bsort.sink.Sink needs { std.os.Libc, bsort.locale.C } fails { std.os.Errno } {
+pub fn merge_streams(p: bsort.key.Plan, mut streams: Vec<Stream>, move out: bsort.sink.Sink) -> bsort.sink.Sink needs { std.os.Libc, bsort.locale.C } fails { Stuck } {
     let n = streams.len()
     let k = bsort.key.Scratch.new()
-    for i in 0..n { streams[i].advance(p, mut k)? }
+    for i in 0..n { step(p, mut streams, i, mut k)? }
     // A tournament: each node keeps the loser of its match, and the winner moves up.
     let losers: Vec<u64> = Vec.filled(n, n)
     let winner: u64 = 0
@@ -297,11 +313,11 @@ pub fn merge_streams(p: bsort.key.Plan, mut streams: Vec<Stream>, move out: bsor
                 any = true
             }
             if buf.len() >= FLUSH {
-                out.take(buf.view_of())?
+                out = give(move out, buf.view_of())?
                 buf.clear()
             }
         }
-        streams[winner].advance(p, mut k)?
+        step(p, mut streams, winner, mut k)?
         let at = (winner + n) / 2
         while at > 0 {
             if is_first(p, streams, losers[at], winner) {
@@ -312,8 +328,7 @@ pub fn merge_streams(p: bsort.key.Plan, mut streams: Vec<Stream>, move out: bsor
             at /= 2
         }
     }
-    out.take(buf.view_of())?
-    out
+    give(move out, buf.view_of())?
 }
 
 const FLUSH: u64 = 1 << 17

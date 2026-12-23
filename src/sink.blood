@@ -13,12 +13,12 @@ pub struct Sink {
 
 /// A file that is open for writing.
 pub fn Sink.file(raw: i32) -> Sink {
-    Sink { to: .File, raw, memory: std.bytes.Bytes.new(), store: bsort.store.Store.new([], 0, 0, false) }
+    Sink { to: .File, raw, memory: std.bytes.Bytes.new(), store: bsort.store.Store.new([], .None, 0, 0, false) }
 }
 
 /// The end of `memory`.
 pub fn Sink.memory(move memory: std.bytes.Bytes) -> Sink {
-    Sink { to: .Memory, raw: -1, memory, store: bsort.store.Store.new([], 0, 0, false) }
+    Sink { to: .Memory, raw: -1, memory, store: bsort.store.Store.new([], .None, 0, 0, false) }
 }
 
 /// The run that `store` has begun.

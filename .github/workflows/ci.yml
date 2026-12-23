@@ -1,0 +1,127 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: build ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x64, os: ubuntu-24.04 }
+          - { name: linux-arm64, os: ubuntu-24.04-arm }
+          - { name: macos-arm64, os: macos-15 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/blood
+      - run: blood check
+      - run: blood test
+      - run: blood build --release -o bsort
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: bsort-${{ matrix.name }}
+          path: bsort
+          if-no-files-found: error
+
+  fuzz:
+    name: fuzz ${{ matrix.name }} ${{ matrix.part.name }}
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        name: [linux-x64, linux-arm64, macos-arm64]
+        part:
+          - { name: in memory, args: "" }
+          - { name: on disk, args: "--extra='-S 1 --parallel=4' --skip=--debug" }
+          - { name: debug, args: "--only=--debug" }
+          - { name: merge, args: "--only=-m" }
+        include:
+          - { name: linux-x64, os: ubuntu-24.04 }
+          - { name: linux-arm64, os: ubuntu-24.04-arm }
+          - { name: macos-arm64, os: macos-15 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: bsort-${{ matrix.name }}
+      - run: chmod +x bsort
+      - if: runner.os == 'Linux'
+        run: sudo locale-gen en_US.UTF-8
+      - if: runner.os == 'macOS'
+        run: brew list coreutils >/dev/null 2>&1 || brew install coreutils
+      # One stream of command lines per core, new ones every time.
+      - shell: bash
+        run: |
+          gnu=$(command -v gsort || echo /usr/bin/sort); "$gnu" --version | head -1
+          for i in 1 2 3 4; do
+            python3 tests/fuzz.py ./bsort --gnu "$gnu" --seconds 60 --seed "$((GITHUB_RUN_ID % 1000000 * 10 + i))0000" ${{ matrix.part.args }} > "part$i.txt" 2>&1 & jobs+=($!)
+          done
+          code=0; for j in "${jobs[@]}"; do wait "$j" || code=1; done
+          cat part?.txt; exit $code
+
+  messages:
+    name: messages
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: bsort-linux-x64
+      - run: |
+          chmod +x bsort
+          sudo locale-gen en_US.UTF-8
+          python3 tests/messages.py ./bsort
+
+  gnu:
+    name: GNU tests ${{ matrix.name }}
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x64, os: ubuntu-24.04 }
+          - { name: linux-arm64, os: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: bsort-${{ matrix.name }}
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: build/gnu
+          key: gnu-${{ matrix.name }}-${{ hashFiles('tests/gnu.sh', 'tests/getlimits.c') }}
+      - run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends valgrind locales
+      - name: The suite passes with GNU sort itself
+        run: tests/gnu.sh /usr/bin/sort || true
+      - name: bsort
+        run: |
+          chmod +x bsort
+          EXPENSIVE=yes tests/gnu.sh ./bsort

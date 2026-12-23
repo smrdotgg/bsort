@@ -33,7 +33,7 @@ pub struct Options {
     pub temp_dirs: Vec<std.bytes.Bytes>
     pub batch: Option<u64>
     pub workers: Option<u64>
-    pub compress: Option<std.bytes.Bytes>
+    pub compress: Option<str>
     pub debug: bool
     /// What `--debug` has to say about the keys.
     pub warnings: Vec<str>
@@ -306,7 +306,8 @@ priv fn amount_of(d: [u8]) -> Amount {
 }
 
 priv fn Reading.bad_amount(r: Reading, a: Amount, option: str, d: [u8]) -> bsort.fault.Fault {
-    let q = r.quote(d)
+    // GNU `sort` has these in plain quotes whatever the locale.
+    let q = "'${bsort.fault.text_of(d)}'"
     bsort.fault.Fault.new(match a {
         .Suffix => "invalid suffix in $option argument $q"
         .Huge => "$option argument $q too large"
@@ -508,6 +509,7 @@ pub fn read(program: std.bytes.Bytes, args: Vec<std.bytes.Bytes>, move locale: b
             }
             if l.letter == HELP { return .Help }
             if l.letter == VERSION { return .Version }
+            if has && eq + 1 == a.len() && l.letter == CHECK { let _ = r.word("--check", a[eq + 1..], CHECKS)? }
             if has || l.argument != .Needed {
                 r.apply(l.letter, l.name, if has { a[eq + 1..] } else { a[0..0] })?
                 continue
@@ -657,7 +659,7 @@ priv fn Reading.finish(mut r: Reading, move locale: bsort.locale.Locale) -> Comm
             temp_dirs: r.temp_dirs.clone(),
             batch: r.batch,
             workers: r.workers,
-            compress: r.compress.clone(),
+            compress: if r.compress is .Some(c) { .Some(bsort.fault.text_of(c.view_of())) } else { .None },
             debug: r.debug,
             warnings,
         },
@@ -742,7 +744,7 @@ priv fn Reading.read_salt(r: Reading, mut salt: [u8; 16]) needs { std.os.Libc } 
     let got = std.bytes.Bytes.new()
     while got.len() < 16 {
         match try { got.read_from_fd_upto(fd, 16 - got.len())? } {
-            .Ok(n) => if n == 0 { return fail bsort.fault.Fault.new("$shown: end of file") }
+            .Ok(n) => if n == 0 { return fail bsort.fault.Fault.new("${bsort.fault.quote(path.view_of(), r.utf8)}: end of file") }
             .Err(e) => return fail bsort.fault.Fault.io("read failed", shown, e)
         }
     }

@@ -1,8 +1,6 @@
 /// `sort`, for text files of any size.
 namespace bsort
 
-const HELP: str = "help"
-
 /// Bytes of argument `i`.
 priv fn arguments() -> Vec<std.bytes.Bytes> needs { std.sys.Env } {
     let out: Vec<std.bytes.Bytes> = []
@@ -15,7 +13,7 @@ priv fn arguments() -> Vec<std.bytes.Bytes> needs { std.sys.Env } {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.SystemEnv, std.sys.SystemProcess, std.os.Libc, std.tasks.PoolTasks, bsort.locale.C, bsort.collate.Raw, bsort.posix.Calls } {
+    provide { std.sys.SystemEnv, std.sys.SystemProcess, std.sys.ProcSys, std.os.Libc, std.tasks.PoolTasks, bsort.locale.C, bsort.collate.Raw, bsort.posix.Calls } {
         let program = std.sys.Env.arg0_bytes() ?? std.bytes.Bytes.new()
         match try { run(program)? } {
             .Ok(code) => code
@@ -28,22 +26,21 @@ pub fn main() -> u8 {
 }
 
 /// Runs the command line and returns the exit code.
-priv fn run(program: std.bytes.Bytes) -> u8 needs { std.os.Libc, std.tasks.Tasks, std.sys.Env, std.sys.Process, bsort.locale.C, bsort.collate.Raw, bsort.posix.Calls } fails { bsort.fault.Fault } {
+priv fn run(program: std.bytes.Bytes) -> u8 needs { std.os.Libc, std.tasks.Tasks, std.sys.Env, std.sys.Process, std.sys.ProcSys, bsort.locale.C, bsort.collate.Raw, bsort.posix.Calls } fails { bsort.fault.Fault } {
     let locale = bsort.locale.Locale.from_env()
     match bsort.cli.read(program, arguments(), move locale)? {
-        .Help => {
-            let _ = try { std.os.write_raw_all(1, HELP)? }
-            0
-        }
-        .Version => {
-            let _ = try { std.os.write_raw_all(1, "bsort 0.1.0\n")? }
-            0
-        }
+        .Help => show(bsort.help.text(bsort.fault.text_of(program.view_of())))?
+        .Version => show(bsort.help.VERSION)?
         .Sort { options } => sort(options, program)?
     }
 }
 
-priv fn sort(o: bsort.cli.Options, program: std.bytes.Bytes) -> u8 needs { std.os.Libc, std.tasks.Tasks, std.sys.Process, bsort.locale.C, bsort.posix.Calls } fails { bsort.fault.Fault } {
+priv fn show(text: str) -> u8 needs { std.os.Libc } fails { bsort.fault.Fault } {
+    if try { std.os.write_raw_all(1, text)? } is .Err(e) { return fail bsort.fault.Fault.new("write error: ${e.message()}") }
+    0
+}
+
+priv fn sort(o: bsort.cli.Options, program: std.bytes.Bytes) -> u8 needs { std.os.Libc, std.tasks.Tasks, std.sys.Process, std.sys.ProcSys, bsort.locale.C, bsort.posix.Calls } fails { bsort.fault.Fault } {
     let p = o.plan
     let workers = std.num.min(o.workers ?? std.u64.MAX, std.tasks.Tasks.width())
     let r = bsort.input.Reader.new(o.files, p.delim, p.locale.utf8)
@@ -85,7 +82,7 @@ priv fn sort(o: bsort.cli.Options, program: std.bytes.Bytes) -> u8 needs { std.o
         }
         match try { std.os.write_raw_all(output, out.view_of())? } {
             .Ok(_) => return 0
-            .Err(e) => return fail write_failed(o, e)
+            .Err(e) => return fail write_failed(o, e, out.len())
         }
     }
     let _ = sort_all(o, budget, workers, bsort.sink.Sink.file(output), output)?
@@ -95,9 +92,14 @@ priv fn sort(o: bsort.cli.Options, program: std.bytes.Bytes) -> u8 needs { std.o
 /// Even `-S 1` gets this many bytes.
 const LEAST_MEMORY: u64 = 1 << 12
 
-priv fn write_failed(o: bsort.cli.Options, e: std.os.Errno) -> bsort.fault.Fault {
-    let name = if o.output is .Some(n) { bsort.fault.name(n.view_of(), o.plan.locale.utf8) } else { "'standard output'" }
-    bsort.fault.Fault.io("write failed", name, e)
+priv fn output_name(o: bsort.cli.Options) -> str {
+    if o.output is .Some(n) { bsort.fault.name(n.view_of(), o.plan.locale.utf8) } else { "'standard output'" }
+}
+
+/// `n` is how much there was to write. GNU `sort` learns of trouble with little output only when it
+/// flushes, and words it so.
+priv fn write_failed(o: bsort.cli.Options, e: std.os.Errno, n: u64) -> bsort.fault.Fault {
+    bsort.fault.Fault.io(if n <= 4096 { "fflush failed" } else { "write failed" }, output_name(o), e).also("write error")
 }
 
 /// Opens the output without touching what is in it, since it may be one of the inputs.
@@ -117,60 +119,65 @@ priv fn empty(output: i32) needs { std.os.Libc } {
 }
 
 /// Sorts or merges all inputs into `out`, which ends in the file `output` if that isn't negative.
-priv fn sort_all(o: bsort.cli.Options, budget: u64, workers: u64, move out: bsort.sink.Sink, output: i32) -> bsort.sink.Sink needs { std.os.Libc, std.tasks.Tasks, std.sys.Process, bsort.locale.C } fails { bsort.fault.Fault } {
+priv fn sort_all(o: bsort.cli.Options, budget: u64, workers: u64, move out: bsort.sink.Sink, output: i32) -> bsort.sink.Sink needs { std.os.Libc, std.tasks.Tasks, std.sys.Process, std.sys.ProcSys, bsort.locale.C } fails { bsort.fault.Fault } {
     let p = o.plan
     if o.merge { return merge_all(o, budget, workers, move out, output)? }
     let r = bsort.input.Reader.new(o.files, p.delim, p.locale.utf8)
+    for f in o.files {
+        if std.bytes.eq(f.view_of(), "-") && try { bsort.input.look(0)? } is .Err(e) { return fail bsort.fault.Fault.io("stat failed", "-", e) }
+    }
     let size = r.size() ?? budget
     let b = bsort.input.Batch.new(std.num.min(size, budget) + bsort.record.PAD)
-    let store = bsort.store.Store.new(o.temp_dirs, budget, p.delim, p.locale.utf8)
+    let store = bsort.store.Store.new(o.temp_dirs, o.compress, budget, p.delim, p.locale.utf8)
     loop {
         r.fill(mut b, budget)?
         if b.done && store.runs.is_empty() {
             empty(output)
             match try { bsort.engine.sort(p, b.data.view_of(), b.used, b.lines, workers, move out)? } {
                 .Ok(s) => return s
-                .Err(e) => return fail write_failed(o, e)
+                .Err(e) => return fail write_failed(o, e, b.used)
             }
         }
         let whole = b.whole(p.delim)
         if whole > 0 {
             store.begin()?
-            store = finish_run(o, try { bsort.engine.sort(p, b.data.view_of(), whole, b.lines, workers, bsort.sink.Sink.run(move store))? }, b.lines)?
+            store = finish_run(o, budget, try { bsort.engine.sort(p, b.data.view_of(), whole, b.lines, workers, bsort.sink.Sink.run(move store))? }, b.lines)?
             b.drop_front(whole)
         }
         if b.done { break }
     }
     b.data = std.bytes.Bytes.new()
     empty(output)
-    merge_store(o, mut store, budget, workers, move out)?
+    merge_store(o, move store, budget, workers, move out)?
 }
 
 /// Takes the store back from the sink that filled its last run.
-priv fn finish_run(o: bsort.cli.Options, move r: std.Result<bsort.sink.Sink, std.os.Errno>, lines: u64) -> bsort.store.Store fails { bsort.fault.Fault } {
+priv fn finish_run(o: bsort.cli.Options, budget: u64, move r: std.Result<bsort.sink.Sink, std.os.Errno>, lines: u64) -> bsort.store.Store needs { std.os.Libc, std.sys.Process, std.sys.ProcSys, bsort.locale.C } fails { bsort.fault.Fault } {
     match move r {
         .Ok(s) => {
             let store = s.store
-            store.runs[store.runs.len() - 1].lines = lines
+            store.end(lines, 0)?
+            if o.compress.is_some() { return bsort.packed.tidy(o.plan, move store, budget, bsort.packed.most(o.batch))? }
             store
         }
-        .Err(e) => return fail bsort.fault.Fault.io("write failed", bsort.fault.name(o.temp_dirs[0].view_of(), o.plan.locale.utf8), e)
+        .Err(e) => return fail if o.compress is .Some(program) { bsort.child.broken(program) } else { bsort.fault.Fault.io("write failed", bsort.fault.name(o.temp_dirs[0].view_of(), o.plan.locale.utf8), e) }
     }
 }
 
-priv fn merge_store(o: bsort.cli.Options, mut store: bsort.store.Store, budget: u64, workers: u64, move out: bsort.sink.Sink) -> bsort.sink.Sink needs { std.os.Libc, std.tasks.Tasks, bsort.locale.C } fails { bsort.fault.Fault } {
+priv fn merge_store(o: bsort.cli.Options, move store: bsort.store.Store, budget: u64, workers: u64, move out: bsort.sink.Sink) -> bsort.sink.Sink needs { std.os.Libc, std.tasks.Tasks, std.sys.Process, std.sys.ProcSys, bsort.locale.C } fails { bsort.fault.Fault } {
+    if o.compress.is_some() { return bsort.packed.merge(o.plan, move store, budget, bsort.packed.most(o.batch), move out, output_name(o))? }
     let r = try { bsort.merge.merge_runs(o.plan, store, budget, workers, move out)? }
     store.close()
     match move r {
         .Ok(s) => s
-        .Err(e) => return fail write_failed(o, e)
+        .Err(e) => return fail write_failed(o, e, std.u64.MAX)
     }
 }
 
 /// `-m`: the inputs are in order already.
-priv fn merge_all(o: bsort.cli.Options, budget: u64, workers: u64, move out: bsort.sink.Sink, output: i32) -> bsort.sink.Sink needs { std.os.Libc, std.tasks.Tasks, std.sys.Process, bsort.locale.C } fails { bsort.fault.Fault } {
+priv fn merge_all(o: bsort.cli.Options, budget: u64, workers: u64, move out: bsort.sink.Sink, output: i32) -> bsort.sink.Sink needs { std.os.Libc, std.tasks.Tasks, std.sys.Process, std.sys.ProcSys, bsort.locale.C } fails { bsort.fault.Fault } {
     let p = o.plan
-    let store = bsort.store.Store.new(o.temp_dirs, budget, p.delim, p.locale.utf8)
+    let store = bsort.store.Store.new(o.temp_dirs, o.compress, budget, p.delim, p.locale.utf8)
     // Standard streams, the output, a temporary file, and some room.
     let most = std.num.max(std.num.min(o.batch ?? std.u64.MAX, std.os.nofile_soft_limit() - 6), 2)
     let shared = false
@@ -185,12 +192,11 @@ priv fn merge_all(o: bsort.cli.Options, budget: u64, workers: u64, move out: bso
         let some: Vec<std.bytes.Bytes> = []
         for f in o.files.view_of()[i..to] { some.push(f.clone()) }
         store.begin()?
-        let filled = merge_files(o, some, budget, bsort.sink.Sink.run(move store))?
-        store = filled.store
+        store = finish_run(o, budget, .Ok(merge_files(o, some, budget, bsort.sink.Sink.run(move store))?), 0)?
         i = to
     }
     empty(output)
-    merge_store(o, mut store, budget, workers, move out)?
+    merge_store(o, move store, budget, workers, move out)?
 }
 
 priv fn is_same_file(name: [u8], output: i32) -> bool needs { std.os.Libc } {
@@ -215,6 +221,10 @@ priv fn merge_files(o: bsort.cli.Options, files: Vec<std.bytes.Bytes>, budget: u
     for raw in raws { bsort.input.close_raw(raw) }
     match move r {
         .Ok(s) => s
-        .Err(e) => return fail write_failed(o, e)
+        .Err(e) => {
+            if e.input is .Some(i) { return fail bsort.fault.Fault.io("read failed", bsort.fault.name(files[i].view_of(), utf8), e.errno) }
+            let size = bsort.input.Reader.new(files, o.plan.delim, utf8).size() ?? std.u64.MAX
+            return fail write_failed(o, e.errno, size)
+        }
     }
 }

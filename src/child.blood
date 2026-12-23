@@ -1,0 +1,76 @@
+/// Compression programs that sit between this process and a temporary file.
+namespace bsort.child
+
+/// A program that is running. `from` and `to` are its standard input and output.
+pub struct Child { pid: i32, program: str }
+
+const FAILED: str = "couldn't execute compress program"
+
+/// The ends of a pipe, which no child inherits by accident.
+pub fn pipe() -> (i32, i32) needs { std.sys.ProcSys, std.os.Libc } fails { bsort.fault.Fault } {
+    let p = std.sys.PipePair { read: -1, write: -1 }
+    let made = if std.os.target() is .Linux { try { std.sys.ProcSys.pipe2(mut p, std.os.O_CLOEXEC)? } } else {
+        try {
+            let _ = std.sys.ProcSys.pipe(mut p)?
+            let _ = std.os.Libc.fcntl(p.read, F_SETFD, std.os.FD_CLOEXEC)?
+            std.os.Libc.fcntl(p.write, F_SETFD, std.os.FD_CLOEXEC)?
+        }
+    }
+    if made is .Err(e) { return fail bsort.fault.Fault.new("couldn't create a pipe: ${e.message()}") }
+    (p.read, p.write)
+}
+
+const F_SETFD: i32 = 2
+const SIG_DFL: u64 = 0
+const SIG_IGN: u64 = 1
+const SIGCHLD: i32 = if std.os.linux() { 17 } else { 20 }
+
+/// Writing to a program that has quit should fail, not end this process.
+pub fn ignore_broken_pipes(on: bool) needs { std.sys.ProcSys } {
+    let _ = std.sys.ProcSys.signal(std.sys.SIGPIPE, if on { SIG_IGN } else { SIG_DFL })
+}
+
+/// Runs `program`, with `-d` if it is to undo what it did.
+pub fn Child.start(program: str, undo: bool, from: i32, to: i32) -> Child needs { std.sys.ProcSys } fails { bsort.fault.Fault } {
+    // Whoever started this process may have ignored the signal, and then children can't be waited for.
+    let _ = std.sys.ProcSys.signal(SIGCHLD, SIG_DFL)
+    let actions = std.sys.SpawnActions { words: [0; 12] }
+    let attrs = std.sys.SpawnAttrs { words: [0; 48] }
+    let broken = std.sys.SigSet { words: [0; 16] }
+    broken.words[0] = 1u64 << (std.sys.SIGPIPE - 1).to_u64()
+    let _ = std.sys.ProcSys.actions_init(mut actions)
+    let _ = std.sys.ProcSys.actions_dup(mut actions, from, 0)
+    let _ = std.sys.ProcSys.actions_dup(mut actions, to, 1)
+    let _ = std.sys.ProcSys.attrs_init(mut attrs)
+    let _ = std.sys.ProcSys.attrs_flags(mut attrs, std.sys.SPAWN_SETSIGDEF)
+    let _ = std.sys.ProcSys.attrs_sigdefault(mut attrs, mut broken)
+    let args: Vec<str> = [program.clone()]
+    if undo { args.push("-d") }
+    let pid = std.sys.SpawnPid { value: 0 }
+    let started = try { std.sys.ProcSys.spawn_attrs(mut pid, program, .Some(actions), .Some(attrs), args, std.sys.inherited_env())? }
+    let _ = std.sys.ProcSys.actions_destroy(mut actions)
+    let _ = std.sys.ProcSys.attrs_destroy(mut attrs)
+    match started {
+        .Ok(code) => if code != 0 { return fail bsort.fault.Fault.new("$FAILED: ${std.os.Errno { code }.message()}") }
+        .Err(e) => return fail bsort.fault.Fault.new("$FAILED: ${e.message()}")
+    }
+    Child { pid: pid.value, program: program.clone() }
+}
+
+/// Waits for the program to end, which it has to do well.
+pub fn Child.finish(c: Child) needs { std.sys.ProcSys } fails { bsort.fault.Fault } {
+    let status = std.sys.SpawnStatus { value: 0 }
+    loop {
+        match try { std.sys.ProcSys.wait(c.pid, mut status, 0)? } {
+            .Ok(_) => break
+            .Err(e) => if e.code != std.os.EINTR { return fail bsort.fault.Fault.io("couldn't wait for", shown(c.program), e) }
+        }
+    }
+    if status.value != 0 { return fail broken(c.program) }
+}
+
+/// What to say about a program that failed, or quit before it had read everything.
+pub fn broken(program: str) -> bsort.fault.Fault { bsort.fault.Fault.new("${shown(program)} [-d] terminated abnormally") }
+
+/// GNU `sort` has the name in plain quotes whatever the locale.
+priv fn shown(program: str) -> str { "'$program'" }

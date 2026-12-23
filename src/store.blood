@@ -11,16 +11,24 @@ pub struct Run {
     pub to: u64
     pub slabs: Vec<Slab>
     pub lines: u64
+    /// How many merges its lines went through.
+    pub depth: u64
 }
 
-/// Temporary files, one per directory. They have no name, so nothing is left behind however the
-/// process ends.
+/// Temporary files: one per directory, or one per run if a program packs them. They have no name, so
+/// nothing is left behind however the process ends.
 pub struct Store {
     dirs: Vec<std.bytes.Bytes>
     files: Vec<i32>
     slab: u64
     delim: u8
-    utf8: bool
+    pub utf8: bool
+    /// Packs each run on its way to disk.
+    pub program: Option<str>
+    /// The program at work on the current run, and the pipe it reads.
+    child: Option<bsort.child.Child>
+    pipe: i32
+    begun: u64
     pub runs: Vec<Run>
     /// Some slab starts with a line too long to keep in memory.
     pub long: bool
@@ -28,9 +36,9 @@ pub struct Store {
 
 const LONG_LINE: u64 = 1 << 12
 
-pub fn Store.new(dirs: Vec<std.bytes.Bytes>, budget: u64, delim: u8, utf8: bool) -> Store {
+pub fn Store.new(dirs: Vec<std.bytes.Bytes>, program: Option<str>, budget: u64, delim: u8, utf8: bool) -> Store {
     let slab = std.num.min(std.num.max(budget / 1024, 1 << 12), 1 << 18)
-    Store { dirs: dirs.clone(), files: Vec.filled(dirs.len(), -1i32), slab, delim, utf8, runs: [], long: false }
+    Store { dirs: dirs.clone(), files: Vec.filled(dirs.len(), -1i32), slab, delim, utf8, program: program.clone(), child: .None, pipe: -1, begun: 0, runs: [], long: false }
 }
 
 /// A new file in `dir` that is already deleted.
@@ -57,19 +65,35 @@ pub fn nameless(dir: [u8], utf8: bool) -> i32 needs { std.os.Libc, std.sys.Proce
 }
 
 /// Starts the next run. Directories take turns.
-pub fn Store.begin(mut s: Store) needs { std.os.Libc, std.sys.Process } fails { bsort.fault.Fault } {
-    let i = s.runs.len() % s.dirs.len()
+pub fn Store.begin(mut s: Store) needs { std.os.Libc, std.sys.Process, std.sys.ProcSys } fails { bsort.fault.Fault } {
+    let i = s.begun % s.dirs.len()
+    s.begun += 1
+    if s.program is .Some(program) {
+        let raw = nameless(s.dirs[i].view_of(), s.utf8)?
+        let (from, to) = bsort.child.pipe()?
+        bsort.child.ignore_broken_pipes(true)
+        s.child = .Some(bsort.child.Child.start(program, false, from, raw)?)
+        bsort.input.close_raw(from)
+        s.pipe = to
+        s.runs.push(Run { raw, from: 0, to: 0, slabs: [], lines: 0, depth: 0 })
+        return
+    }
     if s.files[i] < 0 { s.files[i] = nameless(s.dirs[i].view_of(), s.utf8)? }
     let raw = s.files[i]
     let end: u64 = 0
     for r in s.runs { if r.raw == raw { end = std.num.max(end, r.to) } }
-    s.runs.push(Run { raw, from: end, to: end, slabs: [], lines: 0 })
+    s.runs.push(Run { raw, from: end, to: end, slabs: [], lines: 0, depth: 0 })
 }
 
 /// Adds sorted lines to the current run.
 pub fn Store.take(mut s: Store, lines: [u8]) needs { std.os.Libc } fails { std.os.Errno } {
     let at = s.runs.len() - 1
     let n = lines.len()
+    if s.program.is_some() {
+        std.os.write_raw_all(s.pipe, lines)?
+        s.runs[at].to += n
+        return
+    }
     let from: u64 = 0
     while from < n {
         let to = std.num.min(from + s.slab, n)
@@ -85,6 +109,25 @@ pub fn Store.take(mut s: Store, lines: [u8]) needs { std.os.Libc } fails { std.o
     s.runs[at].to += n
 }
 
+/// Ends the current run, which holds `lines` lines.
+pub fn Store.end(mut s: Store, lines: u64, depth: u64) needs { std.os.Libc, std.sys.ProcSys } fails { bsort.fault.Fault } {
+    let at = s.runs.len() - 1
+    s.runs[at].lines = lines
+    s.runs[at].depth = depth
+    if s.child.take() is .Some(c) {
+        bsort.input.close_raw(s.pipe)
+        c.finish()?
+    }
+}
+
+/// Takes the runs from `at` on out of the store.
+pub fn Store.split_off(mut s: Store, at: u64) -> Store {
+    let out = Store.new([], s.program, 0, s.delim, s.utf8)
+    while s.runs.len() > at { if try { s.runs.pop()? } is .Ok(r) { out.runs.push(r) } }
+    out.runs.reverse()
+    out
+}
+
 /// Appends bytes `from..to` of a temporary file.
 pub fn load(raw: i32, from: u64, to: u64, mut into: std.bytes.Bytes) needs { std.os.Libc } fails { std.os.Errno } {
     let at = from
@@ -97,5 +140,6 @@ pub fn load(raw: i32, from: u64, to: u64, mut into: std.bytes.Bytes) needs { std
 
 pub fn Store.close(mut s: Store) needs { std.os.Libc } {
     for f in s.files { bsort.input.close_raw(f) }
+    if s.program.is_some() { for r in s.runs { bsort.input.close_raw(r.raw) } }
     s.files.clear()
 }

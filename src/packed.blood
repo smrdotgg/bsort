@@ -1,0 +1,81 @@
+/// Merging runs that a compression program has packed. They can only be read from their start, so
+/// a few are merged at a time, line by line.
+namespace bsort.packed
+
+/// Runs merged at a time unless `--batch-size` says otherwise, each with a program unpacking it.
+const BATCH: u64 = 16
+
+/// How many runs to merge at once. Every run that waits holds a file open.
+pub fn most(batch: Option<u64>) -> u64 needs { std.os.Libc } {
+    std.num.max(std.num.min(batch ?? BATCH, std.os.nofile_soft_limit() / 8), 2)
+}
+
+/// Merges the last runs while there are enough that have been merged equally often, so that only a
+/// few wait at any time.
+pub fn tidy(p: bsort.key.Plan, move s: bsort.store.Store, budget: u64, n: u64) -> bsort.store.Store needs { std.os.Libc, std.sys.Process, std.sys.ProcSys, bsort.locale.C } fails { bsort.fault.Fault } {
+    loop {
+        let count = s.runs.len()
+        if count < n || s.runs[count - n].depth != s.runs[count - 1].depth { return s }
+        s = fold(p, move s, budget, count - n, n)?
+    }
+}
+
+/// Merges all runs into `out`, which is called `output` in messages.
+pub fn merge(p: bsort.key.Plan, move s: bsort.store.Store, budget: u64, n: u64, move out: bsort.sink.Sink, output: str) -> bsort.sink.Sink needs { std.os.Libc, std.sys.Process, std.sys.ProcSys, bsort.locale.C } fails { bsort.fault.Fault } {
+    // The last runs are the smallest.
+    while s.runs.len() > n {
+        let some = std.num.min(n, s.runs.len() - n + 1)
+        let at = s.runs.len() - some
+        s = fold(p, move s, budget, at, some)?
+    }
+    bsort.child.ignore_broken_pipes(false)
+    unpack(p, s, budget, move out, .Some(output.clone()))?
+}
+
+/// Replaces `n` runs from `at` on, the last ones, with one.
+priv fn fold(p: bsort.key.Plan, move s: bsort.store.Store, budget: u64, at: u64, n: u64) -> bsort.store.Store needs { std.os.Libc, std.sys.Process, std.sys.ProcSys, bsort.locale.C } fails { bsort.fault.Fault } {
+    let depth: u64 = 0
+    for i in at..at + n { depth = std.num.max(depth, s.runs[i].depth + 1) }
+    let old = s.split_off(at)
+    s.begin()?
+    let filled = unpack(p, old, budget, bsort.sink.Sink.run(move s), .None)?
+    let new = filled.store
+    new.end(0, depth)?
+    old.close()
+    new
+}
+
+/// Merges the runs of `s` into `out`, with a program unpacking each.
+priv fn unpack(p: bsort.key.Plan, s: bsort.store.Store, budget: u64, move out: bsort.sink.Sink, output: Option<str>) -> bsort.sink.Sink needs { std.os.Libc, std.sys.ProcSys, bsort.locale.C } fails { bsort.fault.Fault } {
+    let children: Vec<bsort.child.Child> = []
+    let streams: Vec<bsort.merge.Stream> = []
+    let raws: Vec<i32> = []
+    let bytes: u64 = 0
+    let program = s.program ?? ""
+    for i in 0..s.runs.len() {
+        let r = s.runs[i].raw
+        bsort.input.seek(r, 0)
+        let (from, to) = bsort.child.pipe()?
+        children.push(bsort.child.Child.start(program, true, r, to)?)
+        bsort.input.close_raw(to)
+        streams.push(bsort.merge.Stream.of_file(from, budget / s.runs.len() / 2))
+        raws.push(from)
+        bytes += s.runs[i].to
+    }
+    let done = match try { bsort.merge.merge_streams(p, mut streams, move out)? } {
+        .Ok(x) => x
+        .Err(e) => {
+            if e.input.is_some() { return fail bsort.fault.Fault.io("read failed", "'$program'", e.errno) }
+            if output is .Some(name) { return fail bsort.fault.Fault.io("write failed", name, e.errno) }
+            return fail bsort.child.broken(program)
+        }
+    }
+    for r in raws { bsort.input.close_raw(r) }
+    for c in children { c.finish()? }
+    let got: u64 = 0
+    for t in streams { got += t.at }
+    if got != bytes {
+        return fail bsort.fault.Fault.new("'$program' [-d] gave back $got of $bytes bytes")
+    }
+    done
+}

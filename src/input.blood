@@ -63,6 +63,20 @@ pub fn open_file(name: [u8], utf8: bool) -> i32 needs { std.os.Libc } fails { bs
 
 pub fn close_raw(raw: i32) needs { std.os.Libc } { if raw > 2 { std.os.close_quiet(std.os.from_raw(raw)) } }
 
+/// Moves to `at`.
+pub fn seek(raw: i32, at: u64) needs { std.os.Libc } {
+    let fd = std.os.from_raw(raw)
+    let _ = try { fd.lseek(at.to_i64(), std.os.SEEK_SET)? }
+    let _ = std.os.into_raw(move fd)
+}
+
+/// Fails if `raw` isn't open.
+pub fn look(raw: i32) needs { std.os.Libc } fails { std.os.Errno } {
+    let fd = std.os.from_raw(raw)
+    defer std.os.into_raw(move fd)
+    let _ = fd.fstat()?
+}
+
 /// Where reading starts and how much a regular file holds from there. Anything else holds 0.
 pub fn extent(raw: i32) -> (u64, u64) needs { std.os.Libc } {
     let fd = std.os.from_raw(raw)
@@ -208,9 +222,7 @@ priv fn Reader.take(r: Reader, mut s: Source, mut b: Batch, most: u64) -> u64 ne
     b.lines += lines.load(.Relaxed)
     if s.left == 0 {
         // Whatever was added meanwhile is read like a stream, and standard input ends up consumed.
-        let fd = std.os.from_raw(s.raw)
-        let _ = try { fd.lseek(s.at.to_i64(), std.os.SEEK_SET)? }
-        let _ = std.os.into_raw(move fd)
+        seek(s.raw, s.at)
     }
     got
 }
