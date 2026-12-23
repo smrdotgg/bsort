@@ -54,11 +54,14 @@ const S_IFREG: u16 = 0o100000
 
 /// Opens an input. `-` is standard input, read from wherever it is.
 pub fn open_file(name: [u8], utf8: bool) -> i32 needs { std.os.Libc } fails { bsort.fault.Fault } {
-    if std.bytes.eq(name, "-") { return 0 }
-    match try { std.os.open_bytes(name, std.os.O_RDONLY, 0)? } {
-        .Ok(fd) => std.os.into_raw(move fd)
+    match try { try_open(name)? } {
+        .Ok(raw) => raw
         .Err(e) => return fail bsort.fault.Fault.io("open failed", bsort.fault.name(name, utf8), e)
     }
+}
+
+pub fn try_open(name: [u8]) -> i32 needs { std.os.Libc } fails { std.os.Errno } {
+    if std.bytes.eq(name, "-") { 0 } else { std.os.into_raw(move std.os.open_bytes(name, std.os.O_RDONLY, 0)?) }
 }
 
 pub fn close_raw(raw: i32) needs { std.os.Libc } { if raw > 2 { std.os.close_quiet(std.os.from_raw(raw)) } }
@@ -70,11 +73,12 @@ pub fn seek(raw: i32, at: u64) needs { std.os.Libc } {
     let _ = std.os.into_raw(move fd)
 }
 
-/// Fails if `raw` isn't open.
-pub fn look(raw: i32) needs { std.os.Libc } fails { std.os.Errno } {
+/// What the system knows about an open file.
+pub fn look(raw: i32) -> std.sys.CStat needs { std.os.Libc } fails { std.os.Errno } {
     let fd = std.os.from_raw(raw)
-    defer std.os.into_raw(move fd)
-    let _ = fd.fstat()?
+    let st = try { fd.fstat()? }
+    let _ = std.os.into_raw(move fd)
+    st?
 }
 
 /// Where reading starts and how much a regular file holds from there. Anything else holds 0.

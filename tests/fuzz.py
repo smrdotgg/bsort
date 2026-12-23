@@ -113,6 +113,8 @@ def main():
     o = a.parse_args()
     exe = os.path.abspath(o.bsort)
     global NAME
+    version = subprocess.run([o.gnu, "--version"], capture_output=True, text=True).stdout.split("\n")[0].split()[-1]
+    NEWER = tuple(map(int, version.split("."))) > (9, 4)
     NAME = os.path.basename(o.gnu)
     box = tempfile.mkdtemp(prefix="bsort-fuzz-")
     os.chdir(box)
@@ -147,6 +149,8 @@ def main():
             want, got = None, "timeout"
         # On macOS, GNU sort gives up on text that isn't valid in the locale. There is nothing to match.
         if want and b"string comparison failed" in want[2]: continue
+        # Newer versions leave out a word.
+        if want: want, got = [(*x[:2], x[2].replace(b": note numbers", b": numbers")) if NEWER else x for x in (want, got)]
         if want != got:
             bad += 1
             print(f"seed {seed - 1}: LC_ALL={env['LC_ALL']} sort {shlex.join(args + files)}")

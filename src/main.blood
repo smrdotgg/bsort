@@ -180,53 +180,66 @@ priv fn merge_store(o: bsort.cli.Options, move store: bsort.store.Store, budget:
 /// `-m`: the inputs are in order already.
 priv fn merge_all(o: bsort.cli.Options, budget: u64, workers: u64, move out: bsort.sink.Sink, output: i32) -> bsort.sink.Sink needs { std.os.Libc, std.tasks.Tasks, std.sys.Process, std.sys.ProcSys, bsort.locale.C } fails { bsort.fault.Fault } {
     let p = o.plan
-    let store = bsort.store.Store.new(o.temp_dirs, o.compress, budget, p.delim, p.locale.utf8)
-    // Standard streams, the output, a temporary file, and some room.
-    let most = std.num.max(std.num.min(o.batch ?? std.u64.MAX, std.os.nofile_soft_limit() - 6), 2)
+    let most = o.batch ?? std.u64.MAX
     let shared = false
     for f in o.files { if output > 2 && is_same_file(f.view_of(), output) { shared = true } }
     if o.files.len() <= most && !shared {
-        empty(output)
-        return merge_files(o, o.files, budget, move out)?
+        let raws = open_some(o.files, 0, most, p.locale.utf8)?
+        if raws.len() == o.files.len() {
+            empty(output)
+            return merge_files(o, raws, 0, budget, move out)?
+        }
+        for r in raws { bsort.input.close_raw(r) }
     }
+    let store = bsort.store.Store.new(o.temp_dirs, o.compress, budget, p.delim, p.locale.utf8)
     let i: u64 = 0
     while i < o.files.len() {
-        let to = std.num.min(i + most, o.files.len())
-        let some: Vec<std.bytes.Bytes> = []
-        for f in o.files.view_of()[i..to] { some.push(f.clone()) }
         store.begin()?
-        store = finish_run(o, budget, .Ok(merge_files(o, some, budget, bsort.sink.Sink.run(move store))?), 0)?
-        i = to
+        let raws = open_some(o.files, i, most, p.locale.utf8)?
+        let n = raws.len()
+        store = finish_run(o, budget, .Ok(merge_files(o, raws, i, budget, bsort.sink.Sink.run(move store))?), 0)?
+        i += n
     }
     empty(output)
     merge_store(o, move store, budget, workers, move out)?
 }
 
+/// Opens inputs from the `at`th on: at most `most`, and no more than the system allows, but two if
+/// there are two.
+priv fn open_some(files: Vec<std.bytes.Bytes>, at: u64, most: u64, utf8: bool) -> Vec<i32> needs { std.os.Libc } fails { bsort.fault.Fault } {
+    let raws: Vec<i32> = []
+    while raws.len() < most && at + raws.len() < files.len() {
+        let name = files[at + raws.len()].view_of()
+        match try { bsort.input.try_open(name)? } {
+            .Ok(raw) => raws.push(raw)
+            .Err(e) => {
+                if e.code == std.os.EMFILE && raws.len() >= 2 { break }
+                return fail bsort.fault.Fault.io("open failed", bsort.fault.name(name, utf8), e)
+            }
+        }
+    }
+    raws
+}
+
+/// Whether an input is the file that `output` writes to.
 priv fn is_same_file(name: [u8], output: i32) -> bool needs { std.os.Libc } {
-    if std.bytes.eq(name, "-") { return false }
-    let a = try { std.os.stat_bytes(name)? }
-    let fd = std.os.from_raw(output)
-    let b = try { fd.fstat()? }
-    let _ = std.os.into_raw(move fd)
+    let a = if std.bytes.eq(name, "-") { try { bsort.input.look(0)? } } else { try { std.os.stat_bytes(name)? } }
+    let b = try { bsort.input.look(output)? }
     if a is .Ok(x) && b is .Ok(y) { std.sys.stat_ino(x) == std.sys.stat_ino(y) && x.words[0] == y.words[0] } else { false }
 }
 
-priv fn merge_files(o: bsort.cli.Options, files: Vec<std.bytes.Bytes>, budget: u64, move out: bsort.sink.Sink) -> bsort.sink.Sink needs { std.os.Libc, bsort.locale.C } fails { bsort.fault.Fault } {
+/// Merges open inputs, the first of which is the `at`th, and closes them.
+priv fn merge_files(o: bsort.cli.Options, raws: Vec<i32>, at: u64, budget: u64, move out: bsort.sink.Sink) -> bsort.sink.Sink needs { std.os.Libc, bsort.locale.C } fails { bsort.fault.Fault } {
     let utf8 = o.plan.locale.utf8
-    let raws: Vec<i32> = []
     let streams: Vec<bsort.merge.Stream> = []
-    for f in files {
-        let raw = bsort.input.open_file(f.view_of(), utf8)?
-        raws.push(raw)
-        streams.push(bsort.merge.Stream.of_file(raw, budget / files.len() / 2))
-    }
+    for raw in raws { streams.push(bsort.merge.Stream.of_file(raw, budget / raws.len() / 2)) }
     let r = try { bsort.merge.merge_streams(o.plan, mut streams, move out)? }
     for raw in raws { bsort.input.close_raw(raw) }
     match move r {
         .Ok(s) => s
         .Err(e) => {
-            if e.input is .Some(i) { return fail bsort.fault.Fault.io("read failed", bsort.fault.name(files[i].view_of(), utf8), e.errno) }
-            let size = bsort.input.Reader.new(files, o.plan.delim, utf8).size() ?? std.u64.MAX
+            if e.input is .Some(i) { return fail bsort.fault.Fault.io("read failed", bsort.fault.name(o.files[at + i].view_of(), utf8), e.errno) }
+            let size = bsort.input.Reader.new(o.files, o.plan.delim, utf8).size() ?? std.u64.MAX
             return fail write_failed(o, e.errno, size)
         }
     }

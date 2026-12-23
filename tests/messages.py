@@ -27,6 +27,7 @@ nope | -m nope | -c nope | -C nope | nope f | f nope | '' | 'no such' | "it's" |
 SHELL_CASES = [
     "sort f > /dev/full", "sort -o /dev/full f", "sort -m f f2 > /dev/full", "sort --debug f > /dev/full", "sort < f", "sort - < f2", "sort <&-",
     "(read x; sort) < f2", "cp f same; sort same -o same; cat same", "cp f same; sort -m same f2 -o same; cat same", "cp f same; sort -u -o same same; cat same",
+    "cp f same; sort -m -o same - < same; cat same", "cp f same; sort -m -o same < same; cat same", "cp f same; sort -o same < same; cat same", "cp f2 same; ln same link; sort -m same f -o link; cat same",
     "sort -o new f; cat new; ls -l new | cut -c1-10", "printf 'b\\na' | sort", "printf '' | sort", "printf '\\n' | sort", "printf '\\n\\n' | sort -u",
     "printf 'b\\0a' | sort -z | od -c", "printf 'b\\0a\\0' | sort -z | od -c", "printf 'b\\0a\\0\\n' | sort | od -c", "cat f2 | sort -c", "cat f2 | sort -C", "sort -c /dev/stdin < f2",
     "_POSIX2_VERSION=200112 sort +1 f", "_POSIX2_VERSION=200112 sort +0 -1 f", "_POSIX2_VERSION=199209 sort +1 f", "_POSIX2_VERSION=x sort +1 f", "POSIXLY_CORRECT=1 sort f -r", "POSIXLY_CORRECT=1 sort +1 -2 f2",

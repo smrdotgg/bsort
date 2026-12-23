@@ -1,11 +1,12 @@
 /// `-g`: numbers in floating point notation as order-preserving bytes.
 ///
-/// GNU sort compares these as x87 `long double`s, so two spellings are equal exactly when they
-/// round to the same 80-bit value. Blood has no such type. This reads `strtold`'s grammar and
-/// rounds to a 64-bit mantissa itself, half to even, down through the denormals.
+/// GNU sort compares these as C's `long double`s, so two spellings are equal exactly when they
+/// round to the same one. What that type holds depends on the platform, and Blood has none like it.
+/// This reads `strtold`'s grammar and does the rounding itself, half to even, down through the
+/// denormals.
 ///
-/// A key is a class byte, and for a number ten more: sign and exponent, then mantissa. Text that
-/// isn't a number comes first, then NaNs, then numbers.
+/// A key is a class byte, and for a number ten or eighteen more: sign and exponent, then mantissa.
+/// Text that isn't a number comes first, then NaNs, then numbers.
 namespace bsort.float
 
 const NOT_A_NUMBER: u8 = 0
@@ -13,19 +14,39 @@ const NEGATIVE_NAN: u8 = 1
 const POSITIVE_NAN: u8 = 2
 const NUMBER: u8 = 3
 
-/// The exponent of the lowest mantissa bit of a denormal.
-const MIN_EXP: i64 = -16445
+/// How the platform stores a `long double`.
+@derive(Copy)
+priv struct Format {
+    /// Bits in the mantissa.
+    bits: u64
+    /// The exponent of the lowest mantissa bit of a denormal.
+    low: i64
+    /// The stored exponent of infinity.
+    top: u64
+}
+
+/// A plain double on Apple's chips, IEEE quadruple precision on other ARM systems, and x87's 80-bit
+/// format on x86.
+@inline
+priv fn format() -> Format {
+    if std.os.macos() { return Format { bits: 53, low: -1074, top: 0x7FF } }
+    if std.os.host_cpu() is .Aarch64 { return Format { bits: 113, low: -16494, top: 0x7FFF } }
+    Format { bits: 64, low: -16445, top: 0x7FFF }
+}
+
+/// A stored exponent for anything too large, which no format reaches otherwise.
 const INF_EXP: u64 = 0x7FFF
 /// Decimal digits kept before the rest collapses into one sticky digit. Halfway points between two
-/// 80-bit values end well before this.
+/// values end well before this.
 const MAX_DIGITS: u64 = 20000
 
-/// `mant * 2^(exp - 16446)`, with the exponent already biased the way the x87 format stores it.
+/// A finite number as the platform stores it: the biased exponent, then the mantissa with its top
+/// bit, right-aligned in 128 bits.
 @derive(Copy)
-priv struct Wide { exp: u64, mant: u64 }
+priv struct Wide { exp: u64, hi: u64, lo: u64 }
 
-const INFINITY: Wide = Wide { exp: INF_EXP, mant: 0x8000_0000_0000_0000 }
-const ZERO: Wide = Wide { exp: 0, mant: 0 }
+const INFINITY: Wide = Wide { exp: INF_EXP, hi: 0, lo: 0 }
+const ZERO: Wide = Wide { exp: 0, hi: 0, lo: 0 }
 
 /// The value and which class it is. `negative` is meaningless for text.
 @derive(Copy)
@@ -33,44 +54,75 @@ priv struct Parsed { class: u8, negative: bool, value: Wide }
 
 const TEXT: Parsed = Parsed { class: NOT_A_NUMBER, negative: false, value: ZERO }
 
-/// Rounds `mant * 2^exp`, plus something less than the lowest bit if `sticky`, half to even.
-/// `mant` isn't zero.
+/// Rounds `(hi * 2^64 + lo) * 2^exp`, plus something less than the lowest bit if `sticky`, half to
+/// even. The integer isn't zero.
 @overflow(wrap)
-priv fn round64(mant: u64, exp: i64, half: bool, sticky: bool) -> Wide {
-    let lead = mant.leading_zeros()
-    // Exact callers may pass a short mantissa: nothing was lost, so it only needs shifting up.
-    let m = mant << lead
-    let e = exp - lead.to_i64()
-    if e < MIN_EXP {
-        let drop = (MIN_EXP - e).to_u64()
-        if drop > 64 { return ZERO }
-        let kept = if drop == 64 { 0 } else { m >> drop }
-        let guard = (m >> (drop - 1)) & 1 == 1
-        let below = half || sticky || (drop > 1 && m << (65 - drop) != 0)
-        let up = guard && (below || kept & 1 == 1)
-        let r = kept + (if up { 1 } else { 0 })
-        return Wide { exp: r >> 63, mant: r }
+priv fn round(hi: u64, lo: u64, exp: i64, sticky: bool) -> Wide {
+    let f = format()
+    let h = hi
+    let l = lo
+    let e = exp
+    if h == 0 {
+        h = l
+        l = 0
+        e -= 64
     }
-    let up = half && (sticky || m & 1 == 1)
-    let r = m + (if up { 1 } else { 0 })
-    let carried = up && r == 0
-    let biased = e - MIN_EXP + 1 + (if carried { 1 } else { 0 })
-    if biased >= INF_EXP.to_i64() { return INFINITY }
-    Wide { exp: biased.to_u64(), mant: if carried { 0x8000_0000_0000_0000 } else { r } }
+    let lead = h.leading_zeros()
+    if lead > 0 {
+        h = (h << lead) | (l >> (64 - lead))
+        l <<= lead
+        e -= lead.to_i64()
+    }
+    // Bits to drop from the bottom of the 128: what the mantissa has no room for, or more below the
+    // normal numbers.
+    let spare = 128 - f.bits
+    let normal = e + spare.to_i64() >= f.low
+    let drop = if normal { spare } else { (f.low - e).to_u64() }
+    if drop > 128 { return ZERO }
+    let kept_hi: u64 = 0
+    let kept_lo: u64 = 0
+    let guard = false
+    let below = sticky
+    if drop < 64 {
+        kept_hi = h >> drop
+        kept_lo = (h << (64 - drop)) | (l >> drop)
+        guard = (l >> (drop - 1)) & 1 == 1
+        below = below || l & ((1 << (drop - 1)) - 1) != 0
+    } else if drop == 64 {
+        kept_lo = h
+        guard = l >> 63 == 1
+        below = below || l << 1 != 0
+    } else {
+        let n = drop - 64
+        kept_lo = if n == 64 { 0 } else { h >> n }
+        guard = (h >> (n - 1)) & 1 == 1
+        below = below || l != 0 || h & ((1 << (n - 1)) - 1) != 0
+    }
+    if guard && (below || kept_lo & 1 == 1) {
+        kept_lo += 1
+        if kept_lo == 0 { kept_hi += 1 }
+    }
+    // The top bit of the mantissa, and the one above it that rounding up may have reached.
+    let top = if f.bits > 64 { kept_hi >> (f.bits - 65) } else { kept_lo >> (f.bits - 1) }
+    if !normal { return Wide { exp: top, hi: kept_hi, lo: kept_lo } }
+    let biased = e + spare.to_i64() - f.low + 1
+    if top != 1 || (f.bits == 64 && kept_hi == 1) {
+        // Rounded up to the next power of two.
+        biased += 1
+        kept_hi = if f.bits > 64 { 1 << (f.bits - 65) } else { 0 }
+        kept_lo = if f.bits > 64 { 0 } else { 1 << (f.bits - 1) }
+    }
+    if biased >= f.top.to_i64() { return INFINITY }
+    Wide { exp: biased.to_u64(), hi: kept_hi, lo: kept_lo }
 }
 
 /// Rounds a big integer times `2^exp`.
 priv fn round_big(n: std.bigint.BigInt, exp: i64, sticky: bool) -> Wide {
     let bits = n.bit_len()
-    if bits <= 64 { return round64(n.to_u64_wrapping(), exp, false, sticky) }
-    let drop = bits - 64
+    let drop: u64 = if bits > 128 { bits - 128 } else { 0 }
     let top = n.shr(drop)
-    let rest = n.sub(top.shl(drop))
-    let half_point = std.bigint.BigInt.one().shl(drop - 1)
-    let order = rest.cmp(half_point)
-    let half = order != .Less
-    let more = sticky || (if half { order == .Greater } else { !rest.is_zero() })
-    round64(top.to_u64_wrapping(), exp + drop.to_i64(), half, more)
+    let more = sticky || (drop > 0 && !n.sub(top.shl(drop)).is_zero())
+    round(top.shr(64).to_u64_wrapping(), top.to_u64_wrapping(), exp + drop.to_i64(), more)
 }
 
 /// `digits * 10^exp` when both fit the exact fast path: a 64-bit power of five.
@@ -81,12 +133,7 @@ priv fn small_decimal(digits: u64, exp: i64) -> Wide {
     for _ in 0..n { five *= 5 }
     if exp >= 0 {
         let w = std.u64.mul_wide(digits, five)
-        if w.hi == 0 { return round64(w.lo, exp, false, false) }
-        let lead = w.hi.leading_zeros()
-        let m = if lead == 0 { w.hi } else { (w.hi << lead) | (w.lo >> (64 - lead)) }
-        let rest = w.lo << lead
-        let half = rest >> 63 == 1
-        return round64(m, exp + 64 - lead.to_i64(), half, rest << 1 != 0)
+        return round(w.hi, w.lo, exp, false)
     }
     let dl = digits.leading_zeros()
     let fl = five.leading_zeros()
@@ -96,9 +143,14 @@ priv fn small_decimal(digits: u64, exp: i64) -> Wide {
     let shift: u64 = if n0 >= d { 1 } else { 0 }
     let wide = std.u64.Wide { hi: n0 >> shift, lo: if shift == 1 { n0 << 63 } else { 0 } }
     let (q, r) = std.u64.div_rem_wide(wide, d) ?? (0, 0)
-    let e = exp - 64 + shift.to_i64() + fl.to_i64() - dl.to_i64()
+    let e = exp - 128 + shift.to_i64() + fl.to_i64() - dl.to_i64()
+    if format().bits > 64 {
+        let (low, rest) = std.u64.div_rem_wide(std.u64.Wide { hi: r, lo: 0 }, d) ?? (0, 0)
+        return round(q, low, e, rest != 0)
+    }
+    // Below the quotient only how the rest compares to half matters.
     let half = r >= d - r
-    round64(q, e, half, if half { r != d - r } else { r != 0 })
+    round(q, if half { 1 << 63 } else { 0 }, e, if half { r != d - r } else { r != 0 })
 }
 
 /// Digits `d[from..to]`, less any punctuation, times `10^exp`.
@@ -110,7 +162,7 @@ priv fn big_decimal(digits: str, exp: i64) -> Wide {
         return round_big(n.mul(ten.pow(exp.to_u32())), 0, false)
     }
     let den = ten.pow((-exp).to_u32())
-    let want = den.bit_len() + 66
+    let want = den.bit_len() + 130
     let have = n.bit_len()
     let up: u64 = if want > have { want - have } else { 0 }
     let (q, r) = n.shl(up).div_rem(den) ?? (std.bigint.BigInt.zero(), std.bigint.BigInt.zero())
@@ -143,12 +195,11 @@ priv fn hex_value(c: u8) -> u64 {
 /// `0x` has been read. `.None` when no hex digit follows, which leaves just the `0`.
 priv fn hex(d: [u8], from: u64, to: u64, point: u64) -> Option<Wide> {
     let i = from
-    let mant: u64 = 0
+    let hi: u64 = 0
+    let lo: u64 = 0
     let exp: i64 = 0
     let any = false
-    let half = false
     let sticky = false
-    let full = false
     let fraction = false
     while i < to {
         if !fraction && d[i].to_u64() == point {
@@ -159,36 +210,25 @@ priv fn hex(d: [u8], from: u64, to: u64, point: u64) -> Option<Wide> {
         let v = hex_value(d[i])
         if v > 15 { break }
         any = true
-        if !full {
-            if mant >> 60 == 0 {
-                mant = (mant << 4) | v
-                if fraction { exp -= 4 }
-            } else {
-                // Take the bits that still fit, then remember only how the rest compares to half.
-                let room = mant.leading_zeros()
-                let lost = 4 - room
-                mant = if room == 0 { mant } else { (mant << room) | (v >> lost) }
-                exp += lost.to_i64()
-                if fraction { exp -= 4 }
-                let rest = v & ((1 << lost) - 1)
-                half = rest >> (lost - 1) == 1
-                sticky = rest & ((1 << (lost - 1)) - 1) != 0
-                full = true
-            }
+        if hi >> 60 == 0 {
+            hi = (hi << 4) | (lo >> 60)
+            lo = (lo << 4) | v
+            if fraction { exp -= 4 }
         } else {
+            // More bits than any mantissa has. Whether they are all zero still matters.
             if v != 0 { sticky = true }
             if !fraction { exp += 4 }
         }
         i += 1
     }
     if !any { return .None }
-    if mant == 0 { return .Some(ZERO) }
+    if hi == 0 && lo == 0 { return .Some(ZERO) }
     if i < to && (d[i] == 'p' || d[i] == 'P') {
         if exponent(d, i + 1, to) is .Some(e) { exp += e }
     }
     if exp > 20000 { return .Some(INFINITY) }
-    if exp < -20000 - 64 { return .Some(ZERO) }
-    .Some(round64(mant, exp, half, sticky))
+    if exp < -20000 - 128 { return .Some(ZERO) }
+    .Some(round(hi, lo, exp, sticky))
 }
 
 @overflow(wrap)
@@ -228,7 +268,7 @@ priv fn decimal(d: [u8], from: u64, to: u64, point: u64) -> Option<Wide> {
     // The value is below 10^(taken + exp) and at least a tenth of it.
     let top = taken.to_i64() + exp
     if top > 4934 { return .Some(INFINITY) }
-    if top < -4951 { return .Some(ZERO) }
+    if top < -4970 { return .Some(ZERO) }
     if !long && exp >= -27 && exp <= 27 { return .Some(small_decimal(digits, exp)) }
     let text = ""
     if !long {
@@ -278,15 +318,17 @@ pub fn encode(d: [u8], from: u64, to: u64, point: u64, mut out: std.bytes.Bytes)
     let p = parse(d, from, to, point)
     out.push_byte(p.class)
     if p.class != NUMBER { return }
-    let exp = p.value.exp
-    let mant = p.value.mant
+    let v = p.value
+    let wide = format().bits > 64
     // Both zeros are the same number.
-    if p.negative && mant != 0 {
-        out.push_u16_be((~exp & 0x7FFF).to_u16())
-        out.push_u64_be(~mant)
+    if p.negative && (v.exp | v.hi | v.lo) != 0 {
+        out.push_u16_be((~v.exp & 0x7FFF).to_u16())
+        if wide { out.push_u64_be(~v.hi) }
+        out.push_u64_be(~v.lo)
     } else {
-        out.push_u16_be((exp | 0x8000).to_u16())
-        out.push_u64_be(mant)
+        out.push_u16_be((v.exp | 0x8000).to_u16())
+        if wide { out.push_u64_be(v.hi) }
+        out.push_u64_be(v.lo)
     }
 }
 
